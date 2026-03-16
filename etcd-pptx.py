@@ -209,82 +209,7 @@ This talk has live demos throughout. We'll be running real commands against a re
 By the end you'll have the mental model and the toolkit to treat etcd like the critical database it is. Let's go.""")
 
 # ═══════════════════════════════════════════════════════
-#  SLIDE 2 — Icebreaker: misconceptions
-# ═══════════════════════════════════════════════════════
-s = prs.slides.add_slide(prs.slide_layouts[6])
-set_bg(s, BG_DARK)
-add_accent_bar(s, em(0), em(0), em(13.333), em(0.06))
-add_text(s, em(0.8), em(0.2), em(11), em(0.8),
-         "The parts they teach you", size=32, color=WHITE, bold=True)
-add_text(s, em(0.8), em(0.9), em(11), em(0.4),
-         "a quick tour of the internet's etcd wisdom", size=16, color=GRAY)
-
-myths = [
-    '"Don\'t use etcd. Just use Postgres."',
-    '"etcd is just a distributed key-value store — how hard can it be?"',
-    '"3 replicas means 3 backups. You don\'t need snapshots."',
-    '"Kubernetes handles etcd for you."',
-    '"Just bump --quota-backend-bytes to 8 GB. Problem solved."',
-    '"etcd is slow. Put Redis in front of it."',
-    '"More etcd nodes = more performance."',
-]
-y = em(1.55)
-row_h = em(0.72)
-for myth in myths:
-    # Red cross
-    add_text(s, em(0.55), y, em(0.45), row_h, "✕", size=18, color=RED, bold=True)
-    # Myth text
-    add_text(s, em(1.1), y, em(11.8), row_h, myth, size=17, color=LIGHT_GRAY)
-    y += row_h
-
-add_notes(s, """Before we dive in, let's do a quick poll of the collective wisdom the internet has to offer on etcd.
-
-[Read each one out loud, pause for effect.]
-
-"Don't use etcd, just use Postgres." — I've seen this on Hacker News, Reddit, and various blog posts. It usually comes from someone who hit the 2GB limit, didn't understand compaction, and decided the tool was broken.
-
-"It's just a distributed key-value store, how hard can it be?" — Famous last words. We'll be answering this for the next 45 minutes.
-
-"3 replicas means 3 backups. You don't need snapshots." — This one is dangerous. Replication protects against node failures. It does NOT protect against data corruption, accidental deletes, or human error. The corrupted data replicates perfectly to all 3 nodes.
-
-"Kubernetes handles etcd for you." — True for managed clusters, to an extent. But when managed etcd is unavailable, you're expected to know what to do. And if you self-host, you're fully on your own.
-
-"Just bump the quota to 8 GB." — Treating a symptom. The database is growing because compaction isn't configured. Making the bucket bigger just delays the explosion.
-
-"etcd is slow, put Redis in front of it." — Redis gives no durability or consistency guarantees. etcd's job is exactly to be the authoritative source of truth. You can't cache that.
-
-"More nodes = more performance." — Actually the opposite. Every write must be acknowledged by a majority. Adding nodes means more nodes must acknowledge each write. More nodes = more latency per write for the Raft round trip.
-
-All of these are things we'll fix today. Let's build the real mental model.""")
-
-# ═══════════════════════════════════════════════════════
-#  SLIDE 2 — Agenda
-# ═══════════════════════════════════════════════════════
-s = std_slide("Agenda", section_num=0)
-items = [
-    "01  Etcd: the right mental model",
-    "02  Revisions and compaction",
-    "03  Write amplification and performance",
-    "04  Leader election and quorum",
-    "05  Backup, Restore and Disaster Recovery",
-    "06  Troubleshooting toolkit",
-    "07  How Kubernetes uses etcd",
-]
-add_multiline(s, em(0.8), em(1.6), em(8), em(5),
-              [(item, LIGHT_GRAY, False) for item in items],
-              size=22, line_spacing=1.8)
-add_text(s, em(9), em(5.5), em(4), em(0.6),
-         "45 min  ·  Live Coding  ·  Advanced", size=14, color=ORANGE)
-add_notes(s, """Here's our roadmap for the next 45 minutes.
-
-We start by building the right mental model of what etcd actually is under the hood — Raft, BoltDB, the WAL. Then we cover the operational topics that bite people in production: revisions and compaction, write amplification, quorum and failure modes, backup and disaster recovery, and a troubleshooting toolkit you can use immediately.
-
-We close with how Kubernetes specifically uses etcd — and it will make much more sense once you understand the fundamentals.
-
-Every section has live demos. We'll be running real commands, not watching screenshots.""")
-
-# ═══════════════════════════════════════════════════════
-#  SLIDE 3 — What is etcd?
+#  SLIDE 2 — What is etcd?
 # ═══════════════════════════════════════════════════════
 s = std_slide("What is etcd?", section_num=0)
 add_multiline(s, em(0.8), em(1.6), em(6), em(5), [
@@ -328,6 +253,71 @@ Transactions: compare-and-swap semantics. You can say "set this key to X, but on
 
 On the right you can see the three most important operations: put, get, and watch. Simple API, powerful guarantees.""")
 
+# ═══════════════════════════════════════════════════════
+#  SLIDE — The parts they teach you
+# ═══════════════════════════════════════════════════════
+s = prs.slides.add_slide(prs.slide_layouts[6])
+set_bg(s, BG_DARK)
+add_accent_bar(s, em(0), em(0), em(13.333), em(0.06))
+add_text(s, em(0.8), em(0.2), em(11), em(0.8),
+         "The parts they teach you", size=32, color=WHITE, bold=True)
+add_text(s, em(0.8), em(0.9), em(11), em(0.4),
+         "a quick tour of the internet's etcd wisdom", size=16, color=GRAY)
+
+myths = [
+    '"Kubernetes handles etcd for you."',
+    '"More etcd nodes = more performance."',
+    '"Just bump --quota-backend-bytes to 8 GB. Problem solved."',
+    '"Disk I/O doesn\'t matter for etcd — it\'s mostly reads."',
+]
+y = em(2.2)
+row_h = em(1.1)
+for myth in myths:
+    add_text(s, em(0.55), y, em(0.45), row_h, "✕", size=22, color=RED, bold=True)
+    add_text(s, em(1.1), y, em(11.8), row_h, myth, size=22, color=LIGHT_GRAY)
+    y += row_h
+
+add_notes(s, """So that's what etcd actually is. Now let's see what the internet gets wrong about it.
+
+[Read each one out loud, pause for effect.]
+
+"Kubernetes handles etcd for you." — True for managed clusters, to an extent. But when etcd is unavailable, you're expected to know what to do. And if you self-host, you're fully on your own. This belief is directly responsible for the most etcd production outages — teams discover they have no valid backup only when they need to restore.
+
+"More etcd nodes = more performance." — Actually the opposite. Every write must be acknowledged by a quorum. Going from 3 to 5 nodes costs roughly 5% write throughput. Going to 7 nodes costs another 9%. This is explicitly in the etcd FAQ and still surprises people who come from traditional databases where read replicas help.
+
+"Just bump --quota-backend-bytes to 8 GB." — The most common answer on Stack Overflow and GitHub issues when someone hits the space exceeded alarm. It treats the symptom. The database is growing because compaction isn't running. Making the bucket bigger just delays the explosion — and leaves fragmentation completely unaddressed.
+
+"Disk I/O doesn't matter — it's mostly reads." — Every write fsyncs to disk before etcd acknowledges it. Twice. A 100ms fsync spike on a shared EBS volume is enough to trigger a leader election. We'll see exactly why in Section 3.""")
+
+# ═══════════════════════════════════════════════════════
+#  SLIDE — But isn't etcd being replaced?
+# ═══════════════════════════════════════════════════════
+s = std_slide("But isn't etcd being replaced?", section_num=0)
+add_multiline(s, em(0.8), em(1.6), em(5.8), em(5), [
+    ("The Kubernetes steering committee", ORANGE, True),
+    ("has discussed making the storage backend pluggable.", LIGHT_GRAY, False),
+    ("Not because etcd is broken —", LIGHT_GRAY, False),
+    ("because operators want more deployment flexibility.", LIGHT_GRAY, False),
+    ("", WHITE, False),
+    ("Kine: a thin compatibility shim", ORANGE, True),
+    ("▸ etcd-compatible gRPC → SQL (Postgres, MySQL, SQLite)", LIGHT_GRAY, False),
+    ("▸ k3s uses SQLite in single-server mode, etcd in HA", LIGHT_GRAY, False),
+    ("▸ Niche use cases — not production-grade clusters", LIGHT_GRAY, False),
+    ("", WHITE, False),
+    ("The answer:", YELLOW, True),
+    ("No. Every kubeadm, EKS, GKE, AKS control plane runs etcd.", WHITE, False),
+], size=17, line_spacing=1.3)
+add_notes(s, """Before we go deep, let's address the elephant in the room.
+
+The Kubernetes steering committee has had an active discussion about whether etcd should remain the mandatory storage backend for Kubernetes. The thread is public on the kubernetes.io steering group mailing list. The core question: etcd was chosen in 2014 for very specific reasons — strong consistency, watch semantics, simplicity. But it has real operational costs, and the ecosystem has matured.
+
+Kine is a thin compatibility shim: it implements the etcd gRPC API and translates requests to SQL. It's primarily used by k3s — and even there, SQLite is only the default in single-server (non-HA) mode. In HA mode, k3s uses embedded etcd. These are lightweight edge deployments, not production-grade control planes.
+
+The short answer: no, etcd is not being replaced. Every kubeadm cluster, every managed Kubernetes control plane — EKS, GKE, AKS — runs etcd. The steering committee discussion is about long-term flexibility, not an active migration. etcd is not going anywhere in the foreseeable future.
+
+More importantly: even if you migrate to Kine and Postgres, understanding etcd teaches you the underlying requirements. Why does the storage backend need linearizable reads? Why does Kubernetes watch semantics require revision-based event streaming? Why is strong consistency non-negotiable for control plane state? These questions don't go away when you swap etcd for Postgres. They just hide behind Kine.
+
+So let's build the mental model. It will serve you whether you operate etcd today, migrate from it tomorrow, or just want to understand why Kubernetes is designed the way it is.""")
 
 # ═══════════════════════════════════════════════════════
 #  SECTION 1 — The right mental model
@@ -393,34 +383,6 @@ Third, an in-memory index — a sorted tree structure that maps each key to its 
 
 These three components, orchestrated by Raft consensus across multiple nodes, are what make etcd both fast and reliable. The flow is: client request arrives at the leader, gets written to WAL, replicated to followers via Raft, then committed to BoltDB once a majority acknowledges it.""")
 
-# Resource sizing
-s = std_slide("Resource sizing for etcd", section_num=1)
-add_multiline(s, em(0.8), em(1.6), em(11.5), em(5.2), [
-    ("CPU  ·  2–4 cores", ORANGE, True),
-    ("etcd is not CPU-bound — invest the budget in disk quality instead", LIGHT_GRAY, False),
-    ("", WHITE, False),
-    ("Memory  ·  RAM ≥ DB size", ORANGE, True),
-    ("BoltDB uses mmap — the whole DB should fit in the OS page cache", LIGHT_GRAY, False),
-    ("8 GB minimum · 16 GB for busy clusters", GRAY, False),
-    ("", WHITE, False),
-    ("Disk  ·  Local SSD or NVMe only", ORANGE, True),
-    ("No NFS, no shared volumes, no EBS gp2 — variable latency kills heartbeats", RED, True),
-    ("p99 WAL fsync < 10ms  ·  run  etcdctl check perf  before going to prod", LIGHT_GRAY, False),
-    ("", WHITE, False),
-    ("Network  ·  latency matters more than bandwidth", ORANGE, True),
-    ("Raft entries are small — minimize round-trip time between members", LIGHT_GRAY, False),
-    ("Cross-AZ: tune  --heartbeat-interval  and  --election-timeout", GRAY, False),
-], size=17, line_spacing=1.3)
-add_notes(s, """Under-provisioning etcd is one of the most common sources of subtle production problems. Let's go through each resource.
-
-CPU: etcd is not CPU-bound. 2 to 4 cores is plenty even for very active clusters. Don't over-spend here — put the budget into disk quality instead.
-
-Memory: BoltDB uses memory-mapped I/O. Reads are served from the OS page cache without system calls — fast and efficient, as long as the database fits in RAM. The rule of thumb: RAM should be at least the size of your BoltDB file. If your DB is 2 GB and you have 4 GB of RAM, the OS will start evicting pages under load and reads become disk reads. 8 GB is a safe floor.
-
-Disk: this is where you must not compromise. Local SSD or NVMe only. Network-attached storage — NFS, iSCSI, or cloud block storage with variable latency like EBS gp2 — will periodically spike to 50–100ms fsync times. That's enough to miss a heartbeat and trigger a leader election. The WAL fsync p99 must stay under 10ms. Run etcdctl check perf on every new cluster before you put load on it.
-
-Network: Raft log entries are small, so raw bandwidth isn't the concern. Round-trip latency between members must be predictable. Co-locate etcd nodes in the same data center or availability zone when possible. Cross-AZ deployments are supported, but you need to increase the heartbeat interval and election timeout to account for the higher round-trip — otherwise you'll see spurious elections.""")
-
 # Raft in 60 seconds
 s = std_slide("Raft in 60 seconds", section_num=1)
 add_multiline(s, em(0.8), em(1.6), em(11), em(5), [
@@ -433,38 +395,33 @@ add_multiline(s, em(0.8), em(1.6), em(11), em(5), [
     ("Safety", ORANGE, True),
     ("Never two leaders in the same term · log consistency guaranteed", LIGHT_GRAY, False),
 ], size=18, line_spacing=1.3)
-add_notes(s, """Raft is the consensus algorithm that keeps all etcd nodes in sync. You don't need to know every implementation detail, but you need this mental model.
+add_notes(s, """Raft is the consensus algorithm that keeps all etcd nodes in sync. You don't need to know the full paper, but three properties matter operationally.
 
-Leader Election: at any moment, exactly one node is the leader. The leader sends heartbeats to all followers at regular intervals. If a follower doesn't hear a heartbeat within the election timeout — typically 100 to 500 milliseconds — it assumes the leader is dead and starts a new election. Whoever wins the election becomes the leader for a new "term".
+One leader at a time, elected by heartbeat timeout. The term number you see in endpoint status tells you how many elections have happened since bootstrap — a rapidly rising term means instability.
 
-Log Replication: all writes go through the leader. The leader appends the operation to its local log, broadcasts it to all followers, and only commits the operation once a majority — the quorum — has acknowledged receipt. This is what guarantees consistency.
+All writes go through the leader, committed once a majority acknowledges. This is why adding more nodes slows writes: more nodes to wait for.
 
-Safety: the design guarantees there can never be two leaders active in the same term. The log is always consistent across the majority of nodes. Even if a leader crashes mid-write, the cluster will converge on a consistent state.
-
-This is what makes etcd's strong consistency guarantees possible. Every operation is serialized through a single leader, validated by a majority.""")
+The consistency guarantee — no two leaders in the same term — is exactly why etcd can offer strong reads. And it's also why disk latency on the leader matters so much: if the leader can't fsync fast enough to send heartbeats, followers call an election. We'll see this in Section 3.""")
 
 # BoltDB in 60 seconds
 s = std_slide("BoltDB in 60 seconds", section_num=1)
 add_multiline(s, em(0.8), em(1.6), em(6.5), em(5), [
     ("Embedded B+ tree", ORANGE, True),
-    ("Pure Go · no external process · lives inside etcd as a single file", LIGHT_GRAY, False),
+    ("Pure Go · no external process · single file on disk", LIGHT_GRAY, False),
+    ("Backup etcd = copy this file", GRAY, False),
     ("", WHITE, False),
     ("Memory-mapped I/O", ORANGE, True),
-    ("Pages read directly from disk via mmap · OS manages the page cache", LIGHT_GRAY, False),
+    ("DB file mapped directly into virtual memory via mmap", LIGHT_GRAY, False),
+    ("Reads served from OS page cache — no syscall overhead", GRAY, False),
     ("", WHITE, False),
     ("Serialized writes", ORANGE, True),
-    ("One write transaction at a time · concurrent reads never block writes", LIGHT_GRAY, False),
+    ("One write transaction at a time", LIGHT_GRAY, False),
+    ("Not a real constraint: Raft already serializes writes through the leader", GRAY, False),
     ("", WHITE, False),
     ("Buckets", ORANGE, True),
     ("Namespaces for keys · etcd uses separate buckets for keys, revisions, leases", LIGHT_GRAY, False),
-    ("", WHITE, False),
-    ("Range scan efficiency", ORANGE, True),
-    ("Leaf nodes are sorted and linked → /prefix queries walk linearly after O(log n) lookup", LIGHT_GRAY, False),
-    ("", WHITE, False),
-    ("Page-split fragmentation", ORANGE, True),
-    ("B+ tree self-balances on insert; freed pages don't shrink the file → defrag needed", LIGHT_GRAY, False),
-], size=16, line_spacing=1.2)
-add_code_block(s, em(7.4), em(1.6), em(5.1), em(3),
+], size=17, line_spacing=1.2)
+add_code_block(s, em(7.4), em(1.6), em(5.1), em(2.8),
 """# The db file on disk
 /var/lib/etcd/member/snap/db
 
@@ -473,18 +430,87 @@ $ docker exec etcd1 sh -c \\
   'ls -lh /etcd-data/member/snap/db'
 
 -rw------- 1 root root 20.0K db""", size=13)
-add_notes(s, """Now let's talk about BoltDB, because it's the component that causes most of the operational surprises in production.
+add_notes(s, """BoltDB is the component that causes most of the operational surprises in production.
 
-BoltDB is an embedded B+ tree database, written in pure Go. It runs inside the etcd process — no separate database server, no TCP socket. It stores everything in a single file on disk. This is important: when you back up etcd, you're essentially backing up this file.
+It's an embedded B+ tree database, written in pure Go. No separate database server, no TCP socket — it runs inside the etcd process and stores everything in a single file. This matters practically: when you back up etcd, you're backing up this file.
 
-It uses memory-mapped I/O: the OS maps the database file directly into virtual memory, so read operations can happen without system calls once pages are cached. The OS manages what's in memory and what's on disk.
+Reads use mmap: the OS maps the file directly into virtual memory. Once pages are in the page cache, reads happen without system calls. This is why etcd's memory footprint should be sized to hold the whole DB — if pages get evicted, reads become disk reads.
 
-Writes are serialized. Only one write transaction can be in flight at a time. This isn't a limitation in practice because Raft already serializes all writes through the leader anyway.
+Writes are serialized, but this is not a meaningful limitation: Raft already ensures only one write commits at a time through the leader.
 
-Buckets are namespaces for keys. etcd uses different buckets to organize data internally — keys, revisions, leases.
+In a moment we'll spin up our cluster and you'll see this file on disk. But first — let's talk about how BoltDB actually lays out etcd's data.""")
 
-In a moment we'll spin up our cluster and you'll be able to see this file live. But first — let's set up the lab.""")
+# BoltDB: data layout
+s = std_slide("BoltDB: how etcd uses it", section_num=1)
+add_multiline(s, em(0.8), em(1.6), em(5.8), em(5.2), [
+    ("BoltDB is keyed by revision, not key name", ORANGE, True),
+    ("", WHITE, False),
+    ("A GET /mykey does two lookups:", WHITE, False),
+    ("", WHITE, False),
+    ("  1.  In-memory index", GREEN, True),
+    ("       key name  →  current revision", LIGHT_GRAY, False),
+    ("       (a separate B-tree, rebuilt from WAL on startup)", GRAY, False),
+    ("", WHITE, False),
+    ("  2.  BoltDB", GREEN, True),
+    ("       revision  →  serialized value  (on disk)", LIGHT_GRAY, False),
+    ("", WHITE, False),
+], size=17, line_spacing=1.2)
+# ── Small diagram: two-step lookup ──
+_dbox(s, 7.2, 1.8, 2.5, 0.55, "GET /mykey", BLUE_BOX, WHITE, size=12, bold=True)
+_dline(s, 8.45, 2.35, 8.45, 2.85, ORANGE)
+_dbox(s, 7.2, 2.85, 2.5, 0.75, "In-memory index\n/mykey → rev 102", RGBColor(0x1A, 0x3A, 0x1A), GREEN, size=11)
+_dline(s, 8.45, 3.60, 8.45, 4.10, ORANGE)
+_dbox(s, 7.2, 4.10, 2.5, 0.75, "BoltDB\nrev 102 → value", DARK_GREEN, GREEN, size=11)
+add_text(s, em(9.85), em(3.15), em(2.8), em(0.4), "→  rev 102", size=12, color=ORANGE)
+add_notes(s, """This is the key insight that resolves the apparent contradiction in the architecture.
 
+BoltDB does not store data keyed by key name. It stores data keyed by revision number. The entry for a PUT to /mykey at revision 102 is stored in BoltDB as: key=102, value=serialized_kv_pair.
+
+So how does `etcdctl get /mykey` work? Two lookups.
+
+First, the in-memory index — called treeIndex in the etcd source — is consulted. This is a separate B-tree living entirely in RAM, rebuilt from the WAL each time etcd starts. It maps key names to their current and historical revisions.
+
+Second, once the revision is known, BoltDB fetches the actual value by that revision number. This is a fast point lookup.""")
+
+# ═══════════════════════════════════════════════════════
+#  SLIDE — The in-memory index
+# ═══════════════════════════════════════════════════════
+s = std_slide("The in-memory index (treeIndex)", section_num=1)
+add_multiline(s, em(0.8), em(1.6), em(5.8), em(5.2), [
+    ("What it is", ORANGE, True),
+    ("A B-tree living entirely in RAM", LIGHT_GRAY, False),
+    ("Maps every key name → full revision history", LIGHT_GRAY, False),
+    ("Rebuilt from the WAL on every etcd startup", GRAY, False),
+    ("", WHITE, False),
+    ("What it enables", ORANGE, True),
+    ("▸ Fast key-name lookups without scanning BoltDB", LIGHT_GRAY, False),
+    ("▸ Efficient prefix queries: all /registry/ keys in one range scan", LIGHT_GRAY, False),
+    ("▸ Historical reads: 'give me /mykey at revision 50'", LIGHT_GRAY, False),
+    ("▸ Watch: 'stream all changes to /mykey since revision 80'", LIGHT_GRAY, False),
+    ("", WHITE, False),
+    ("Operational implication", ORANGE, True),
+    ("Index lives in process memory — size grows with number of keys", LIGHT_GRAY, False),
+    ("Not persisted directly; WAL replay is the recovery path", GRAY, False),
+], size=17, line_spacing=1.2)
+add_code_block(s, em(7.0), em(1.6), em(5.8), em(3.2),
+"""# The fields exposed via etcdctl get -w json
+$ etcdctl get /mykey -w json | jq .kvs[0]
+{
+  "key": "L215a2V5",        # base64
+  "create_revision": 98,
+  "mod_revision": 102,
+  "version": 3,             # times written
+  "value": "dGVzdA==",      # base64
+  "lease": 0
+}
+# lease stored in BoltDB, not in the index""", size=12)
+add_notes(s, """The in-memory index is the other half of the etcd storage engine — the part that BoltDB cannot do.
+
+It's called treeIndex in the etcd source code (`server/mvcc/keyindex.go`). It's a B-tree — specifically Google's btree library — that holds one `keyIndex` per key. Each entry tracks the current revision, the creation revision, and a version counter (number of writes). It also stores the full revision history as a slice of generations, which is what makes historical reads and catch-up watches possible. Lease IDs are stored separately in BoltDB, not in the treeIndex.
+
+It lives entirely in RAM. This is important for capacity planning: if you have a million keys in etcd, you have a million entries in this tree, all in memory. The index is not written to disk directly. Instead, etcd reconstructs it by replaying the WAL on startup. This is why etcd startup time increases with the size of the database — it has to replay history to rebuild the index.
+
+The combination of the in-memory index and BoltDB is what gives etcd its unique properties: strong consistency and fast reads (from the index and page cache), full revision history (from BoltDB), and efficient prefix and watch operations (from the sorted index structure).""")
 
 # ═══════════════════════════════════════════════════════
 #  SLIDE — Lab Setup: Install tools
@@ -829,74 +855,34 @@ Count the fsyncs: two per write. The WAL sync, and the BoltDB backend commit syn
 This is why etcd is extremely sensitive to disk performance, and why you should never run etcd on a shared disk with variable latency, or on a network-attached volume that can spike.""")
 
 # Benchmark
-s = std_slide("Cluster benchmark", section_num=3, is_demo=True)
-add_code_block(s, em(0.8), em(1.6), em(5.8), em(4.5),
+s = std_slide("Benchmark and disk health", section_num=3, is_demo=True)
+add_code_block(s, em(0.8), em(1.6), em(5.8), em(5.5),
 """# 1. Baseline
 $ etcdctl check perf --load="s"
 PASS: Throughput is 150 writes/s
 PASS: Slowest request took 0.05s
 
-# 2. Simulate a slow disk on the leader:
-#    saturate disk with continuous fsynced writes
+# 2. Simulate slow disk (dd competes with fsyncs)
 $ docker exec -d etcd1 sh -c \\
   'while true; do dd if=/dev/zero \\
    of=/etcd-data/filler bs=1M \\
    count=50 conv=fdatasync 2>/dev/null; done'
 
-# 3. Re-run benchmark under disk pressure
+# 3. Re-run under pressure
 $ etcdctl check perf --load="s"
 FAIL: Throughput is 12 writes/s
-FAIL: Slowest request took 1.23s""", size=12)
-add_code_block(s, em(6.8), em(1.6), em(5.8), em(2.0),
-"""# 4. Clean up — restart leader
+FAIL: Slowest request took 1.23s
+
+# 4. Restore
 $ docker compose restart etcd1
-# cluster stabilises in ~2s""", size=13)
-add_multiline(s, em(6.8), em(3.9), em(5.8), em(2.5), [
-    ("What you'll observe:", ORANGE, True),
-    ("▸ WAL fsync p99 spikes above 10ms", LIGHT_GRAY, False),
-    ("▸ Leader elections increase", LIGHT_GRAY, False),
-    ("▸ Writes slow down or time out", LIGHT_GRAY, False),
-    ("▸ Cluster recovers as soon as dd stops", GREEN, False),
-], size=16, line_spacing=1.3)
-add_notes(s, """etcdctl check perf is our first measurement tool. Let's run it clean first to establish a baseline.
 
-[Run: etcdctl check perf --load="s"]
-
-Small load, 50 concurrent clients, 60 seconds. On our Docker setup we won't get production NVMe numbers, but the shape of the output — throughput and tail latency — is what matters.
-
-Now let's make the disk slow. We'll simulate disk pressure by running dd inside the leader container. The dd command writes zeros to a file on the same disk etcd uses, with conv=fdatasync — which forces an actual fsync after every 1MB block. This competes directly with etcd's WAL fsyncs for disk write throughput. No special tools, no kernel modules — just dd, which is always available in minimal containers.
-
-[Run: docker exec -d etcd1 sh -c 'while true; do dd if=/dev/zero of=/etcd-data/filler bs=1M count=50 conv=fdatasync 2>/dev/null; done']
-
-Now re-run the benchmark.
-
-[Run: etcdctl check perf --load="s"]
-
-Throughput collapses. Tail latency spikes. If you watch endpoint status while this runs, you'll see the raft term increment — the followers are timing out the leader and calling elections.
-
-The moment you restart the leader container, the dd process dies, disk pressure vanishes, and the cluster stabilises. This is why every etcd runbook says: isolate etcd disk from everything else.
-
-[Run: docker compose restart etcd1]""")
-
-
-# Disk health
-s = std_slide("Diagnosing disk health live", section_num=3, is_demo=True)
-add_code_block(s, em(0.8), em(1.6), em(5.8), em(3.8),
-"""# Quick write latency check
-$ time etcdctl put /test "probe"
-real    0m0.004s  # 4ms → disk OK
-
-# Read fsync histogram from /metrics
-$ curl -s http://localhost:2381/metrics \\
-    | grep wal_fsync_duration_seconds_sum
-
-# Simulate disk pressure (dd competes with fsyncs)
-$ docker exec -d etcd1 sh -c \\
-  'while true; do dd if=/dev/zero \\
-   of=/etcd-data/filler bs=1M \\
-   count=50 conv=fdatasync 2>/dev/null; done'
-# → re-run time etcdctl put and observe spike
-# → docker compose restart etcd1  to recover""", size=13)
+# Quick spot-check (any cluster, any time)
+$ time etcdctl put /test "probe"  # < 10ms = OK
+$ etcdctl endpoint status --write-out=json \\
+    | jq '.[] | {ep:.Endpoint,
+                  total:.Status.dbSize,
+                  inUse:.Status.dbSizeInUse}'
+# large gap between total and inUse → run defrag""", size=12)
 add_multiline(s, em(6.8), em(1.6), em(6.0), em(2.3), [
     ("Disk type                  Typical fsync latency", ORANGE, True),
     ("Local NVMe               0.1 - 1 ms", GREEN, False),
@@ -907,23 +893,28 @@ add_multiline(s, em(6.8), em(1.6), em(6.0), em(2.3), [
 add_multiline(s, em(6.8), em(4.1), em(6.0), em(2.8), [
     ("Never run etcd on:", RED, True),
     ("▸ Network-attached storage (NFS, iSCSI)", LIGHT_GRAY, False),
-    ("▸ EBS gp2 — unpredictable burst credit system", LIGHT_GRAY, False),
+    ("▸ EBS gp2 — unpredictable burst credits", LIGHT_GRAY, False),
     ("▸ Any HDD (fsync latency too high)", LIGHT_GRAY, False),
     ("▸ A shared disk with other high-I/O workloads", LIGHT_GRAY, False),
 ], size=15, line_spacing=1.3)
-add_notes(s, """Let me show you how to check disk health on a live cluster — without injecting anything.
+add_notes(s, """etcdctl check perf is our measurement tool. Baseline first.
 
-The /metrics endpoint on each etcd node exposes all Prometheus metrics directly over HTTP. You can curl it and grep for the WAL fsync duration histogram. In production you'd have Prometheus scraping this automatically and a Grafana dashboard showing the p99 trend over time.
+[Run: etcdctl check perf --load="s"]
 
-A quick and dirty spot check: time a single write. If it takes under 10ms, your disk is responding correctly. If it takes 50ms or more, you have a problem.
+Small load, 60 seconds. On Docker we won't get NVMe numbers, but the shape of the output — throughput and tail latency — is what matters.
 
-etcdctl check perf runs a 60-second write load test and gives you a structured pass/fail with throughput and latency percentiles. Run this on every new cluster before you put workload on it.
+Now let's make the disk slow. dd with conv=fdatasync forces an actual sync after every 1MB block, competing directly with etcd's WAL fsyncs. No special tools, just dd.
 
-The two critical thresholds to memorize: WAL fsync p99 below 10ms (above this → heartbeat risk → leader elections), backend commit p99 below 25ms.
+[Run: docker exec -d … dd …]
+[Run: etcdctl check perf --load="s"]
 
-The disk type table shows what you can realistically expect. NVMe: sub-millisecond, perfect. Local SSD: 1-5ms, fine. EBS gp3: 5-15ms, acceptable if conditions are good. EBS gp2: completely unpredictable due to the burst credit system. During a burst credit drain — which happens exactly when your cluster is under load — latency can spike to 100ms or more. This will cause a leader election. If you're running etcd on gp2 and seeing frequent leader changes, check the burst credit balance.
+Throughput collapses. Tail latency spikes. Watch endpoint status — the raft term increments because followers are timing out the leader.
 
-The biggest operational mistake: running etcd on network-attached storage. Any shared storage with variable latency will cause periodic heartbeat failures and cluster instability.""")
+[Run: docker compose restart etcd1]
+
+Recovers in seconds.
+
+The two production habits to take from this: time etcdctl put gives you an instant fsync proxy on any live cluster. The dbSize gap — total allocated vs in-use — tells you how much a defrag would recover. EBS gp2 is the most common production trap: fine until burst credits drain, then fsync spikes, leader gets deposed, hours of debugging begin.""")
 
 # ═══════════════════════════════════════════════════════
 #  SECTION 4 — Leader election and quorum
@@ -1053,53 +1044,13 @@ Request timed out. The cluster refuses to commit the write.
 
 The surviving node is running. It's healthy in the sense that the process is alive. But it knows it cannot reach a majority of the cluster, so it refuses to commit any writes. It doesn't know whether the other nodes have crashed, or whether it's the one that's network-partitioned. By refusing writes, it prevents split-brain scenarios where two isolated groups of nodes could diverge.
 
-Note that even reads fail when you request linearizable consistency — which is the default. If you use serializable reads they'll work on the surviving node, but you might get stale data.
+There are actually two read modes: linearizable (the default) routes reads through the leader and guarantees the latest value — that's why it fails without quorum. Serializable reads answer from local node state directly, so they still work on the surviving node, but the data might be stale. Kubernetes always uses linearizable.
 
 The recovery is simple: start the stopped nodes.
 
 [Run: docker start etcd1 etcd2]
 
 The cluster recovers immediately. The surviving node was tracking the log, the restarted nodes catch up, quorum is restored, and writes work again.""")
-
-# Linearizable vs serializable reads
-s = std_slide("Linearizable vs serializable reads", section_num=4)
-add_multiline(s, em(0.8), em(1.6), em(5.8), em(5), [
-    ("Linearizable  (default)", ORANGE, True),
-    ("Read is routed through the leader", LIGHT_GRAY, False),
-    ("Leader confirms with quorum before answering", LIGHT_GRAY, False),
-    ("Always returns the latest committed value", GREEN, False),
-    ("Costs one Raft round-trip per read", YELLOW, False),
-    ("", WHITE, False),
-    ("Serializable", ORANGE, True),
-    ("Read served from local node state directly", LIGHT_GRAY, False),
-    ("No quorum check — zero additional latency", GREEN, False),
-    ("May return stale data if node is lagging", RED, False),
-    ("", WHITE, False),
-    ("When quorum is lost:", RED, True),
-    ("Linearizable reads FAIL  ·  Serializable reads succeed", LIGHT_GRAY, False),
-    ("(but data may be stale on the surviving node)", GRAY, False),
-], size=17, line_spacing=1.2)
-add_code_block(s, em(7.0), em(1.6), em(5.8), em(3.5),
-"""# Default: linearizable (safe)
-$ etcdctl get /mykey
-# → always the latest committed value
-
-# Serializable (fast, may be stale)
-$ etcdctl get /mykey --consistency=s
-# → answered from local state, no quorum
-
-# Kubernetes uses linearizable for everything.
-# Use serializable only when you explicitly
-# accept stale data (e.g. metrics scraper).""", size=13)
-add_notes(s, """After seeing what quorum loss does, it's worth clarifying the two read modes etcd supports.
-
-Linearizable reads — the default — are routed through the leader. The leader does a quorum read: it confirms with a majority of nodes that it's still the current leader before answering. This guarantees you always see the most recently committed write. It's the strongest consistency guarantee available. The cost is one additional Raft round-trip per read.
-
-Serializable reads bypass the quorum check entirely. The node you're connected to answers directly from its local state. No network round-trip. Much faster. But the node's local state might be slightly behind the leader if Raft replication is lagging. You might read a value that's already been superseded.
-
-The key difference during quorum loss: linearizable reads fail — the cluster refuses to answer without majority acknowledgment. Serializable reads continue working on the surviving node, but the data might be stale.
-
-Kubernetes kube-apiserver uses linearizable reads for all control plane operations. It cannot afford stale data — a controller acting on an outdated pod status could make harmful decisions. The only legitimate use case for serializable reads is a monitoring or auditing tool that needs low-latency access and can explicitly tolerate slightly stale data.""")
 
 # Demo: node can't reconcile
 s = std_slide("When a restarted node can't reconcile", section_num=4)
@@ -1157,49 +1108,9 @@ Third, add a new member with the same peer URLs using etcdctl member add. This g
 
 Fourth, restart the node — but critically, with --initial-cluster-state=existing, not "new". Using "new" tells etcd to try to bootstrap a brand new cluster, which will conflict with the running one and get rejected. Using "existing" tells it to join an already-running cluster.
 
-The node syncs from a snapshot and rejoins. Full recovery.""")
+The node syncs from a snapshot and rejoins. Full recovery.
 
-# ═══════════════════════════════════════════════════════
-#  SLIDE — Learner members
-# ═══════════════════════════════════════════════════════
-s = std_slide("Learner members: safe cluster expansion", section_num=4)
-add_multiline(s, em(0.8), em(1.6), em(5.8), em(5), [
-    ("The problem with adding a voting member:", RED, True),
-    ("▸ Quorum recalculates immediately on join", LIGHT_GRAY, False),
-    ("▸ New node starts empty — needs full sync", LIGHT_GRAY, False),
-    ("▸ During sync: reduced effective fault tolerance", RED, False),
-    ("", WHITE, False),
-    ("Learner members  (etcd v3.4+)", ORANGE, True),
-    ("▸ Non-voting observer — receives Raft log", LIGHT_GRAY, False),
-    ("▸ Does NOT count toward quorum", GREEN, False),
-    ("▸ Safe to add at any time, even under heavy writes", GREEN, False),
-    ("▸ Promote to full member once caught up", LIGHT_GRAY, False),
-], size=17, line_spacing=1.3)
-add_code_block(s, em(7.0), em(1.6), em(5.8), em(3.8),
-"""# Add as non-voting learner
-$ etcdctl member add etcd4 \\
-    --peer-urls=http://etcd4:2380 \\
-    --learner
-
-# Start the new node (receives log silently)
-$ etcd --name=etcd4 \\
-    --initial-cluster-state=existing
-
-# Check it has caught up, then promote
-$ etcdctl member list
-$ etcdctl member promote <member-id>
-
-# Verify full membership
-$ etcdctl endpoint status --write-out=table""", size=12)
-add_notes(s, """Learner members were introduced in etcd 3.4 to solve a real operational problem.
-
-The naive approach to adding a new node: add it as a voting member. But when you do, quorum recalculates immediately. If you're going from 3 to 5 nodes, quorum jumps from 2 to 3. The new node has no data yet — it needs to sync from the leader, which can take minutes for a large database. During that sync period you have a member that counts toward quorum but can't yet vote intelligently. If something else goes wrong while the new node is syncing, you've reduced your fault tolerance window.
-
-Learner members solve this elegantly. The new node joins as an observer: it receives all Raft log entries, applies them locally, and stays fully caught up — but it never votes and never counts toward quorum. The existing cluster continues operating with exactly the same quorum requirements. Zero risk.
-
-Once the learner is caught up — etcdctl member list shows its progress — you promote it with etcdctl member promote. Only at that point does quorum recalculate and the new node become a full voting member. The timing of the quorum change is now under your control.
-
-Always use learner mode when adding new members to a production cluster. This is the safe, correct procedure.""")
+One more thing: when expanding the cluster — say going from 3 to 5 nodes — always add new members as learners first (etcdctl member add --learner). Learners receive the Raft log but don't count toward quorum, so the cluster stays safe during the sync. Promote to voting member once caught up.""")
 
 # ═══════════════════════════════════════════════════════
 #  SECTION 5 — Backup & DR
@@ -1310,19 +1221,11 @@ $ etcdctl endpoint health --cluster
 $ etcdctl move-leader <follower-id>
 $ docker stop etcd1
 $ docker compose up -d etcd1""", size=12)
-add_notes(s, """Rolling upgrades are routine but high-stakes. A mistake during an upgrade can take down your etcd cluster and with it your entire Kubernetes control plane. Follow this procedure exactly.
+add_notes(s, """Rolling upgrades are routine but the consequences of a mistake are severe — etcd down means the control plane is down.
 
-First — always take a snapshot before any upgrade. Non-negotiable. If something goes wrong with the new binary, you restore from this snapshot. Takes 5 seconds. Skip it and you might spend hours recovering.
+The two non-obvious rules: never skip minor versions because on-disk format changes happen between them, and upgrade followers first so the leader election (the only real downtime moment) happens exactly once, at the end, when you already know the new binary is working.
 
-Second — upgrade one member at a time. Never stop two members simultaneously — you'd lose quorum. Stop one, upgrade, restart, wait for it to rejoin and the cluster to report healthy, then proceed.
-
-Third — never skip minor versions. The etcd project tests upgrades between adjacent minor versions only. 3.4 to 3.5 is tested. 3.4 directly to 3.6 is not. On-disk data format changes happen between minor versions.
-
-Fourth — upgrade followers first, leader last. The leader upgrade triggers a brief election — typically 500ms to 1 second of write unavailability. By doing it last, you do it exactly once, after you've already validated that the new binary works correctly on two nodes.
-
-Use etcdctl move-leader to explicitly transfer leadership before upgrading the current leader. This gives you control over the timing of the election.
-
-Expected downtime: essentially zero for reads, one election timeout for writes, at the very end of the procedure. A 3-node cluster can be upgraded in about 10 minutes total.""")
+etcdctl move-leader is your friend — it lets you decide when the election happens rather than relying on timing. A 3-node cluster upgrade in about 10 minutes of careful work, with a single ~1s write blip at the very end.""")
 
 # Metrics
 s = std_slide("Metrics to monitor", section_num=6)
