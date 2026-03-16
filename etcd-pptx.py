@@ -96,6 +96,9 @@ def add_code_block(slide, left, top, width, height, code_text, size=14):
         p.font.color.rgb = GREEN
         p.font.name = "Cascadia Code"
         p.font.bold = False
+        p.space_before = Pt(0)
+        pPr = p._p.get_or_add_pPr()
+        pPr.set('algn', 'l')
     return shape
 
 def add_accent_bar(slide, left, top, width, height):
@@ -599,7 +602,7 @@ add_code_block(s, em(0.8), em(1.5), em(6.3), em(5.2),
 """# docker-compose.yaml (same block × 3)
 services:
   etcd1:
-    image: quay.io/coreos/etcd:v3.5.21
+    image: quay.io/coreos/etcd:v3.6.8
     command:
       - etcd
       - --name=etcd1
@@ -653,9 +656,9 @@ add_code_block(s, em(0.8), em(1.6), em(11.5), em(4.5),
 +----------------+------------------+---------+---------+-----------+...
 |    ENDPOINT    |        ID        | VERSION | DB SIZE | IS LEADER |...
 +----------------+------------------+---------+---------+-----------+...
-| 127.0.0.1:2379 | 8e9e05c52164694d |  3.5.x  |  20 kB  |   true    |...
-| 127.0.0.1:2380 | ...              |  3.5.x  |  20 kB  |   false   |...
-| 127.0.0.1:2381 | ...              |  3.5.x  |  20 kB  |   false   |...
+| 127.0.0.1:2379 | 8e9e05c52164694d |  3.6.x  |  20 kB  |   true    |...
+| 127.0.0.1:2380 | ...              |  3.6.x  |  20 kB  |   false   |...
+| 127.0.0.1:2381 | ...              |  3.6.x  |  20 kB  |   false   |...
 +----------------+------------------+---------+---------+-----------+...
 
 # Observe: leader, raft term, raft index, db size""", size=13)
@@ -1147,7 +1150,7 @@ The question is not whether you'll ever need to restore etcd. The question is wh
 Let's make sure the answer is yes.""")
 
 # Snapshot save/restore + automation
-s = std_slide("Snapshot: backup, restore and automation", section_num=5, is_demo=True)
+s = std_slide("Snapshot: backup and restore", section_num=5, is_demo=True)
 add_code_block(s, em(0.8), em(1.6), em(5.8), em(5.0),
 """# 1. BACKUP
 $ etcdctl snapshot save /backup/etcd-snap.db
@@ -1168,19 +1171,17 @@ $ etcdctl snapshot restore /backup/etcd-snap.db \\
 # - New cluster ID generated
 # - All members must be restored
 #   from the same snapshot""", size=12)
-add_code_block(s, em(7.0), em(1.6), em(5.9), em(2.2),
-"""# Minimal cronjob (every 30 min)
-*/30 * * * * etcdctl snapshot save \\
-  /backup/etcd-$(date +\\%Y\\%m\\%d-\\%H\\%M).db \\
-  && find /backup -mtime +7 -delete""", size=12)
-add_multiline(s, em(7.0), em(4.0), em(5.9), em(2.8), [
+add_multiline(s, em(7.0), em(1.6), em(5.9), em(4.5), [
     ("Best practices:", ORANGE, True),
+    ("", WHITE, False),
     ("▸ Backup every 30 min (minimum)", LIGHT_GRAY, False),
     ("▸ 7 days retention minimum", LIGHT_GRAY, False),
     ("▸ Copy to off-cluster storage (S3, GCS)", LIGHT_GRAY, False),
+    ("", WHITE, False),
     ("▸ Test restores regularly!", RED, True),
-    ("▸ Automate restore verification in CI", LIGHT_GRAY, False),
-], size=16, line_spacing=1.3)
+    ("  A backup you've never restored", LIGHT_GRAY, False),
+    ("  from is not a backup.", LIGHT_GRAY, False),
+], size=17, line_spacing=1.3)
 add_notes(s, """A snapshot is a consistent point-in-time copy of the entire etcd database. One command.
 
 [Run: etcdctl snapshot save /tmp/etcd-snap.db]
@@ -1212,167 +1213,166 @@ You now have the full mental model. Let's talk about how to diagnose problems qu
 
 # Rolling upgrades
 s = std_slide("Rolling upgrades: safe procedure", section_num=6)
-add_multiline(s, em(0.8), em(1.6), em(5.8), em(5), [
+add_multiline(s, em(0.8), em(1.6), em(7.5), em(5), [
     ("Golden rules:", ORANGE, True),
-    ("▸ Always snapshot before upgrading", RED, True),
-    ("▸ One member at a time", LIGHT_GRAY, False),
-    ("▸ Never skip minor versions (3.4→3.5→3.6, not 3.4→3.6)", YELLOW, False),
-    ("▸ Upgrade followers first, leader last", LIGHT_GRAY, False),
-    ("▸ Verify cluster health between each step", LIGHT_GRAY, False),
     ("", WHITE, False),
-    ("Why followers first?", ORANGE, True),
-    ("Leader demotion triggers an election (~1s write pause)", LIGHT_GRAY, False),
-    ("Upgrading last minimizes disruption window", LIGHT_GRAY, False),
-], size=17, line_spacing=1.3)
-add_code_block(s, em(7.0), em(1.6), em(5.8), em(5.0),
-"""# 1. Snapshot first!
-$ etcdctl snapshot save /backup/pre-upgrade.db
-
-# 2. Find current leader
-$ etcdctl endpoint status --write-out=table
-
-# 3. Upgrade a follower
-$ docker stop etcd2
-# update image tag, then:
-$ docker compose up -d etcd2
-$ etcdctl endpoint health --cluster
-
-# 4. Repeat step 3 for each follower
-# 5. Transfer leadership, then upgrade leader
-$ etcdctl move-leader <follower-id>
-$ docker stop etcd1
-$ docker compose up -d etcd1""", size=12)
+    ("1.  Snapshot before you start", RED, True),
+    ("2.  One member at a time", LIGHT_GRAY, False),
+    ("3.  Never skip minor versions  (3.4 → 3.5 → 3.6)", YELLOW, False),
+    ("4.  Upgrade followers first, leader last", LIGHT_GRAY, False),
+    ("5.  Health-check between each step", LIGHT_GRAY, False),
+    ("", WHITE, False),
+    ("etcdctl move-leader", ORANGE, True),
+    ("Transfers leadership on demand — lets you", LIGHT_GRAY, False),
+    ("choose exactly when the ~1s write blip happens", LIGHT_GRAY, False),
+], size=18, line_spacing=1.35)
+add_multiline(s, em(0.8), em(6.0), em(11.5), em(1.1), [
+    ("Full step-by-step procedure:", GRAY, False),
+    ("etcd.io/docs/v3.6/op-guide/upgrading", ORANGE, False),
+], size=15, line_spacing=1.2)
 add_notes(s, """Rolling upgrades are routine, but a mistake here means the control plane is down.
 
 Two rules that aren't obvious. Never skip minor versions — on-disk format changes happen between them. Jumping from 3.4 directly to 3.6 risks a data format incompatibility that the upgrade guide explicitly warns against.
 
-Upgrade followers first, leader last. The only real downtime moment is the leader election that happens when you take down the current leader. If followers are upgraded first, you've already validated the new binary works on those nodes. You also get to choose when the election happens: use etcdctl move-leader to hand off leadership to an already-upgraded follower, then take down the old leader. The election is about one second, at a moment you control.
+Upgrade followers first, leader last. The only real downtime moment is the leader election that happens when you take down the current leader. If followers are upgraded first, you've already validated the new binary works on those nodes. etcdctl move-leader lets you choose exactly when that election happens — hand off to an already-upgraded follower, then take down the old leader. One second of disruption, at a moment you control.
 
-One node at a time. Health check between each step. Never proceed if the cluster isn't fully healthy after a step — that's what the snapshot at the start is for.
+One node at a time. Health check between each step. Never proceed if the cluster isn't fully healthy.
 
-[Walk through the code block on the right]
-
-Ten minutes of careful work. One brief write blip at the very end. No surprises.""")
+Ten minutes of careful work. One brief write blip at the very end. The full procedure with exact commands is at etcd.io/docs — no need to memorize the steps, just know the rules.""")
 
 # Metrics
 s = std_slide("Metrics to monitor", section_num=6)
-metrics = [
-    ("etcd_server_has_leader", "0 = no leader → emergency!", RED),
-    ("etcd_disk_wal_fsync_duration_seconds", "p99 < 10ms → disk OK", GREEN),
-    ("etcd_disk_backend_commit_duration_seconds", "p99 < 25ms", GREEN),
-    ("etcd_network_peer_round_trip_time_seconds", "latency between nodes", YELLOW),
-    ("etcd_mvcc_db_total_size_in_bytes", "total BoltDB size", YELLOW),
-    ("etcd_mvcc_db_total_size_in_use_in_bytes", "space actually in use", YELLOW),
-    ("etcd_server_leader_changes_seen_total", "leader changes → instability", RED),
-    ("etcd_server_proposals_failed_total", "failed proposals → quorum issue", RED),
+add_text(s, em(0.8), em(1.5), em(11.5), em(0.4),
+         "Alert on these — they tell you something is wrong before it becomes an incident", size=14, color=GRAY)
+critical = [
+    ("etcd_server_has_leader", "= 0  →  no leader, every write failing", RED),
+    ("etcd_disk_wal_fsync_duration_seconds", "p99 > 10ms  →  disk problem, leader at risk", YELLOW),
+    ("etcd_server_leader_changes_seen_total", "rising rate  →  instability (disk or network)", YELLOW),
+    ("etcd_server_proposals_failed_total", "> 0  →  can't reach quorum", RED),
 ]
-y = em(1.5)
-for metric, desc, color in metrics:
-    add_text(s, em(0.8), y, em(7), em(0.35), metric, size=13, color=GREEN, font_name="Cascadia Code")
-    add_text(s, em(8), y, em(5), em(0.35), desc, size=13, color=color)
-    y += em(0.5)
-add_notes(s, """Eight Prometheus metrics. Set up alerts on these before the first incident.
+y = em(2.1)
+for metric, desc, color in critical:
+    add_text(s, em(0.8), y, em(7.2), em(0.42), metric, size=14, color=GREEN, font_name="Cascadia Code")
+    add_text(s, em(8.1), y, em(5.0), em(0.42), desc, size=14, color=color)
+    y += em(0.55)
 
-etcd_server_has_leader: zero means no leader, every write is failing. Alert immediately, no grace period. This is the most critical signal in etcd monitoring.
+add_accent_bar(s, em(0.8), em(4.55), em(11.5), em(0.04))
+add_text(s, em(0.8), em(4.7), em(11.5), em(0.4),
+         "Also watch:", size=14, color=GRAY)
+secondary = [
+    ("etcd_disk_backend_commit_duration_seconds", "p99 < 25ms", LIGHT_GRAY),
+    ("etcd_mvcc_db_total_size_in_bytes", "vs  _in_use  →  gap = defrag opportunity", LIGHT_GRAY),
+    ("etcd_network_peer_round_trip_time_seconds", "inter-node latency", LIGHT_GRAY),
+]
+y = em(5.2)
+for metric, desc, color in secondary:
+    add_text(s, em(0.8), y, em(7.2), em(0.38), metric, size=12, color=GREEN, font_name="Cascadia Code")
+    add_text(s, em(8.1), y, em(5.0), em(0.38), desc, size=12, color=color)
+    y += em(0.48)
 
-etcd_disk_wal_fsync_duration_seconds p99: your disk health proxy. Above 10ms means the leader is at risk of missing its heartbeat window. Alert here before it causes elections — this is an early warning, not a lagging indicator.
+add_multiline(s, em(0.8), em(6.9), em(11.5), em(0.6), [
+    ("kube-prometheus-stack ships etcd alerts out of the box  ·  github.com/prometheus-community/helm-charts", GRAY, False),
+], size=13, line_spacing=1.2)
+add_notes(s, """Four metrics that should have alerts before anything else. These are your early warning system.
 
-etcd_server_leader_changes_seen_total: should be a flat line in production, incrementing only during planned maintenance. A rising rate means instability — almost always disk or network. It's a counter, so alert on rate of change, not absolute value.
+etcd_server_has_leader at zero means the cluster has no leader and every write is failing. Alert immediately, no grace period.
 
-etcd_mvcc_db_total_size_in_bytes: monitor the trend. It should plateau when auto-compaction is working. If it's growing linearly, compaction isn't keeping up. Compare it with etcd_mvcc_db_total_size_in_use_in_bytes — the gap between the two is how much a defrag would reclaim.
+etcd_disk_wal_fsync_duration_seconds p99 above 10ms means the leader is at risk of missing its heartbeat window. This is an early warning — alert before it causes elections, not after.
 
-etcd_server_proposals_failed_total: any non-zero rate in production means the cluster can't reach quorum. Alert immediately.""")
+etcd_server_leader_changes_seen_total should be a flat line in production. A rising rate means instability, almost always disk or network. Alert on rate of change.
+
+etcd_server_proposals_failed_total above zero in production means the cluster can't reach quorum.
+
+The secondary metrics are worth watching in dashboards but typically don't need paging alerts. The db size gap tells you when to defrag. Backend commit duration gives you a second disk health signal.
+
+If you're using kube-prometheus-stack, the etcd alert rules come included — you just need to make sure the etcd endpoints are scraped.""")
 
 # Alerts + alarm list
-s = std_slide("Alerts and internal alarms", section_num=6, is_demo=True)
-add_code_block(s, em(0.8), em(1.6), em(5.5), em(2.2),
-"""# Example Prometheus alert
-- alert: EtcdNoLeader
-  expr: etcd_server_has_leader == 0
-  for: 30s
-  labels:
-    severity: critical""", size=12)
-add_code_block(s, em(7), em(1.6), em(5.5), em(2.2),
-"""# etcd internal alarms
-$ etcdctl alarm list
-# memberID:xxx alarm:NOSPACE
-
-$ etcdctl alarm disarm
-# (after compact + defrag)""", size=12)
-add_multiline(s, em(0.8), em(4.2), em(11), em(2.8), [
+s = std_slide("When things go wrong: a checklist", section_num=6)
+add_multiline(s, em(0.8), em(1.6), em(5.8), em(5.2), [
     ("Emergency checklist:", ORANGE, True),
-    ("1. etcdctl endpoint health --cluster", LIGHT_GRAY, False),
-    ("2. etcdctl endpoint status (who is leader? db size?)", LIGHT_GRAY, False),
-    ("3. etcdctl alarm list (NOSPACE?)", LIGHT_GRAY, False),
-    ("4. endpoint hashkv — are all nodes consistent?", LIGHT_GRAY, False),
-    ("5. Check disk metrics (fsync latency)", LIGHT_GRAY, False),
-    ("6. Restore from snapshot  ·  last resort: --force-new-cluster", RED, True),
-], size=15, line_spacing=1.25)
-add_notes(s, """Two separate alarm systems.
+    ("", WHITE, False),
+    ("1.  etcdctl endpoint health --cluster", LIGHT_GRAY, False),
+    ("    Are all nodes reachable?", GRAY, False),
+    ("", WHITE, False),
+    ("2.  etcdctl endpoint status --write-out=table", LIGHT_GRAY, False),
+    ("    Who is leader? db size? Raft index diverging?", GRAY, False),
+    ("", WHITE, False),
+    ("3.  etcdctl alarm list", LIGHT_GRAY, False),
+    ("    NOSPACE alarm? → compact + defrag + alarm disarm", GRAY, False),
+    ("", WHITE, False),
+    ("4.  etcdctl endpoint hashkv", LIGHT_GRAY, False),
+    ("    Hashes differ? → a node has diverged", GRAY, False),
+    ("", WHITE, False),
+    ("5.  Check fsync latency (p99 WAL metric)", LIGHT_GRAY, False),
+    ("", WHITE, False),
+    ("6.  Restore from snapshot", RED, True),
+    ("    Last resort: --force-new-cluster", RED, False),
+], size=15, line_spacing=1.2)
+add_multiline(s, em(7.0), em(1.6), em(5.9), em(3.0), [
+    ("Internal alarms", ORANGE, True),
+    ("etcd has its own alarm system,", LIGHT_GRAY, False),
+    ("separate from Prometheus.", LIGHT_GRAY, False),
+    ("", WHITE, False),
+    ("NOSPACE  →  quota hit, cluster read-only", YELLOW, False),
+    ("", WHITE, False),
+    ("After compact + defrag:", GRAY, False),
+    ("$ etcdctl alarm disarm", GREEN, False),
+], size=15, line_spacing=1.3)
+add_multiline(s, em(7.0), em(5.0), em(5.9), em(2.5), [
+    ("Ready-made alert rules:", ORANGE, True),
+    ("kube-prometheus-stack", LIGHT_GRAY, False),
+    ("github.com/prometheus-community/", LIGHT_GRAY, False),
+    ("  helm-charts", LIGHT_GRAY, False),
+    ("", WHITE, False),
+    ("etcd runbook:", LIGHT_GRAY, False),
+    ("etcd.io/docs/v3.6/op-guide/maintenance", LIGHT_GRAY, False),
+], size=14, line_spacing=1.3)
+add_notes(s, """Two alarm systems to keep separate in your mental model.
 
-Prometheus alerts are the external observability layer. EtcdNoLeader with a 30-second window wakes someone up. If you're using kube-prometheus-stack, it ships etcd alerts out of the box.
+Prometheus is external observability — it scrapes etcd's metrics endpoint and fires alerts when thresholds are crossed. If you're on kube-prometheus-stack, etcd alert rules are included.
 
-etcd's internal alarm system is separate from Prometheus. NOSPACE is the one that matters — it fires when the database hits the quota and the cluster goes read-only. etcdctl alarm list shows active alarms. After compact and defrag, etcdctl alarm disarm clears it and allows writes again.
+etcd has its own internal alarm system, separate from Prometheus. NOSPACE is the one that matters: it fires when the database hits the quota and the cluster goes read-only. Clear it after compact and defrag with etcdctl alarm disarm.
 
-[Run: etcdctl alarm list]
+[Demo: etcdctl alarm list to show current state]
 
-Let me walk the emergency checklist.
+The checklist on the left is the order I work through when something feels wrong. Health first — know which nodes are reachable. Status next — identify the leader and spot any db size anomalies or index divergence. Alarms — check for NOSPACE. hashkv — after a partition, verify all nodes agree on data. Then latency. Restore only as a last resort.
 
-[Run: etcdctl endpoint health --cluster — are all nodes reachable?]
-[Run: etcdctl endpoint status --write-out=table — who is leader? db size? are Raft indices diverging?]
-[Run: etcdctl alarm list — any internal alarms?]
-
-If nodes are healthy, leader exists, no alarms — the problem is latency. Pull up the fsync metrics.
-
-If data consistency is suspect after a partition, run endpoint hashkv — if hashes differ across nodes, one has diverged and needs resyncing from a snapshot.
-
-If all else fails: restore from the last known-good snapshot. That's why we practiced it.""")
+Each step narrows the problem space. Usually you find it at step 2 or 3.""")
 
 # ═══════════════════════════════════════════════════════
 #  SLIDE — Advanced troubleshooting tips
 # ═══════════════════════════════════════════════════════
-s = std_slide("Advanced troubleshooting tips", section_num=6)
-add_multiline(s, em(0.8), em(1.6), em(5.8), em(5.5), [
-    ("Find the key prefix using the most space:", ORANGE, True),
-    ("", WHITE, False),
-    ("Verify data consistency across nodes:", ORANGE, True),
-    ("", WHITE, False),
-    ("Paginate large key listings:", ORANGE, True),
-    ("", WHITE, False),
-    ("Verify snapshot integrity before restoring:", ORANGE, True),
-    ("", WHITE, False),
-    ("Last resort: force bootstrap from surviving data", ORANGE, True),
-    ("(⚠ loses quorum history — only when cluster won't start)", RED, False),
-], size=16, line_spacing=1.5)
-add_code_block(s, em(6.5), em(1.6), em(6.4), em(5.5),
-"""# Which prefix takes the most space?
+s = std_slide("Useful commands — take this home", section_num=6)
+add_code_block(s, em(0.8), em(1.55), em(11.5), em(3.2),
+"""# Which prefix is eating the most space?
 $ etcdctl get "" --prefix --keys-only \\
-    | sed 's|/[^/]*$||' \\
-    | sort | uniq -c | sort -rn | head -20
+    | sed 's|/[^/]*$||' | sort | uniq -c | sort -rn | head -20
 
-# Are all nodes consistent? (hash check)
-$ etcdctl endpoint hashkv \\
-    --write-out=table
+# Are all nodes consistent? (run after a partition)
+$ etcdctl endpoint hashkv --write-out=table
 
-# Paginate to avoid memory spikes
-$ etcdctl get /registry/ --prefix \\
-    --keys-only --limit=1000
+# Instant disk health probe on any live cluster
+$ time etcdctl put /probe x   # should complete in < 10ms""", size=13)
+add_multiline(s, em(0.8), em(5.0), em(11.5), em(2.2), [
+    ("Projects:", ORANGE, True),
+    ("github.com/ahrtr/etcd-defrag  ·  safe defrag with pre-flight health checks", LIGHT_GRAY, False),
+    ("github.com/openshift/etcdhelper  ·  decode protobuf values stored by Kubernetes", LIGHT_GRAY, False),
+    ("", WHITE, False),
+    ("Docs:", ORANGE, True),
+    ("etcd.io/docs/v3.6/op-guide/maintenance  ·  etcd.io/docs/v3.6/op-guide/recovery", LIGHT_GRAY, False),
+], size=14, line_spacing=1.3)
+add_notes(s, """This is the slide to photograph — three commands that are genuinely hard to find in the docs.
 
-# Verify snapshot before restore
-$ etcdctl snapshot status \\
-    /backup/etcd-snap.db --write-out=table
+The prefix space analysis: when etcd is growing unexpectedly, this tells you which key prefix is responsible in about two seconds. In Kubernetes it usually surfaces a noisy CRD or a controller not cleaning up.
 
-# Force single-node cluster from survivor
-$ etcd --force-new-cluster""", size=12)
-add_notes(s, """Four techniques that are genuinely hard to find in the documentation.
+hashkv: post-incident consistency check. After any network partition, run this to confirm all nodes agree on data. Differing hashes mean one node needs resyncing.
 
-Identifying the space hog: when etcd is growing unexpectedly, you need to know which key prefix is responsible. etcdctl get with --keys-only lists everything. The sed command strips leaf names, leaving just the prefix path. Sort and count — in Kubernetes this typically surfaces a noisy CRD or a controller that isn't cleaning up resources.
+The time probe: zero-dependency disk health check you can run from your laptop against any live cluster right now.
 
-Data consistency verification: after a network partition or suspected split-brain, endpoint hashkv computes a hash of all keys up to a revision across all members. Matching hashes means consistent. Diverging hashes means a node has drifted and needs resyncing from a snapshot.
+etcd-defrag adds pre-flight checks before defrag runs — cluster health, quorum, minimum free space. Much safer than calling etcdctl defrag directly in automation.
 
-Pagination: etcdctl get /registry/ --prefix on a large cluster returns hundreds of thousands of entries. Without --limit, the API serializes all of them at once — a significant memory spike. Always paginate in operational scripts.
-
---force-new-cluster: the last resort. The cluster has lost quorum and won't start from the WAL. This forces a surviving node to bootstrap a new cluster from its local data, discarding the member list and any writes that only reached dead nodes. Never use this casually — it sacrifices consistency guarantees. Always try snapshot restore first. This is the option of last resort when there is no valid snapshot.""")
+etcdhelper decodes the protobuf values Kubernetes stores in etcd — useful when you need to inspect what's actually in there.""")
 
 # ═══════════════════════════════════════════════════════
 #  SECTION 7 — How Kubernetes uses etcd
@@ -1387,7 +1387,7 @@ The point isn't just "this is how Kubernetes works." It's the other direction: n
 Note: the demos in this section target a Kubernetes cluster with etcd access. A kind single-control-plane cluster works perfectly — just point ETCDCTL_ENDPOINTS at the etcd pod's hostPort.""")
 
 # Kubernetes keys
-s = std_slide("Exploring /registry/", section_num=7, is_demo=True)
+s = std_slide("Exploring /registry/", section_num=7)
 add_code_block(s, em(0.8), em(1.6), em(11.5), em(4.5),
 """# All Kubernetes keys
 $ etcdctl get /registry/ --prefix --keys-only | head -20
@@ -1415,7 +1415,7 @@ The values are serialized protobufs. If you need to decode them, etcdhelper and 
 And now consider what we know about revisions: every kubectl patch, every controller status update, every annotation change — all revision entries accumulating in BoltDB. This is why kube-apiserver drives compaction every 5 minutes.""")
 
 # Watch
-s = std_slide("Watch: the controller engine", section_num=7, is_demo=True)
+s = std_slide("Watch: the controller engine", section_num=7)
 add_multiline(s, em(0.8), em(1.6), em(5), em(2), [
     ("No polling!", ORANGE, True),
     ("Controllers receive push events", LIGHT_GRAY, False),
@@ -1587,7 +1587,7 @@ Slides and demo code — including the docker-compose.yaml — are at the link o
 [Prepared questions:]
 
 Q: What version should I run?
-A: Latest stable in the 3.5.x line. 3.5 has significant stability and performance improvements over 3.4. Always read the migration notes before a minor version upgrade.
+A: Latest stable in the 3.6.x line. 3.6 has significant stability and performance improvements over 3.5. Always read the migration notes before a minor version upgrade.
 
 Q: Can I run etcd in a pod?
 A: Possible, but not recommended for production. etcd needs predictable disk and network latency. Pods can be rescheduled, resource-contended, or move between nodes. Static pods on dedicated nodes, or external etcd on dedicated VMs, are the production patterns.
