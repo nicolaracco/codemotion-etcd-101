@@ -230,7 +230,7 @@ add_multiline(s, em(0.8), em(1.6), em(6), em(5), [
     ("▸ Transactions", WHITE, True),
     ("  Atomic compare-and-swap operations", LIGHT_GRAY, False),
     ("", WHITE, False),
-    ("Used by: Kubernetes, CockroachDB, Patroni, Vitess…", GRAY, False),
+    ("Used by: Kubernetes, Patroni, Vitess…", GRAY, False),
 ], size=18, line_spacing=1.2)
 add_code_block(s, em(7.2), em(1.6), em(5.3), em(3),
 """# The etcd data model
@@ -253,7 +253,63 @@ Leases are TTL-based keys. Attach a TTL, and the key disappears if nobody renews
 
 Transactions give you atomic compare-and-swap: "set this key to X, but only if it currently holds value Y". One round trip, no locks.
 
-These four primitives make etcd a natural fit for: distributed configuration, service discovery, distributed locking, and leader election in any clustered system. Kubernetes is the most prominent user, but CockroachDB uses etcd for node coordination, Patroni for Postgres HA, Vitess for topology metadata. The code on the right shows a completely non-Kubernetes example — a plain config key. We'll use the same model throughout.""")
+These four primitives make etcd a natural fit for: distributed configuration, service discovery, distributed locking, and leader election in any clustered system. Kubernetes is the most prominent user, but Patroni uses it for Postgres HA, Vitess for topology metadata. Even CockroachDB uses etcd's Raft library — not etcd itself, but a testament to how foundational the project's components are. The code on the right shows a completely non-Kubernetes example — a plain config key. We'll use the same model throughout.""")
+
+# ═══════════════════════════════════════════════════════
+#  SLIDE — etcd vs the alternatives
+# ═══════════════════════════════════════════════════════
+s = std_slide("etcd vs the alternatives", section_num=0)
+
+# ── ZooKeeper column ──
+add_text(s, em(0.8), em(1.6), em(3.6), em(0.5), "ZooKeeper", size=20, color=ORANGE, bold=True)
+add_text(s, em(0.8), em(2.1), em(3.6), em(0.4), "Apache · Java · ZAB consensus", size=13, color=GRAY)
+add_multiline(s, em(0.8), em(2.65), em(3.6), em(4.0), [
+    ("▸ Hierarchical znodes (filesystem-like)", LIGHT_GRAY, False),
+    ("▸ Watches are one-shot", LIGHT_GRAY, False),
+    ("  must re-register after each event", GRAY, False),
+    ("▸ JVM — heavier to operate", LIGHT_GRAY, False),
+    ("▸ Battle-tested in Kafka, HBase,", LIGHT_GRAY, False),
+    ("  older Hadoop stacks", GRAY, False),
+], size=15, line_spacing=1.3)
+
+# ── Consul column ──
+add_text(s, em(4.6), em(1.6), em(3.8), em(0.5), "Consul", size=20, color=ORANGE, bold=True)
+add_text(s, em(4.6), em(2.1), em(3.8), em(0.4), "HashiCorp · Go · Raft consensus", size=13, color=GRAY)
+add_multiline(s, em(4.6), em(2.65), em(3.8), em(4.0), [
+    ("▸ KV store + service discovery", LIGHT_GRAY, False),
+    ("  + health checks + service mesh", GRAY, False),
+    ("▸ Multiple consistency modes", LIGHT_GRAY, False),
+    ("  (can trade consistency for availability)", GRAY, False),
+    ("▸ DNS interface, ACLs, rich ecosystem", LIGHT_GRAY, False),
+    ("▸ Popular outside Kubernetes", LIGHT_GRAY, False),
+], size=15, line_spacing=1.3)
+
+# ── etcd column (highlighted) ──
+_etcd_bg = s.shapes.add_shape(MSO_SHAPE.RECTANGLE, em(8.6), em(1.4), em(4.4), em(5.7))
+_etcd_bg.fill.solid()
+_etcd_bg.fill.fore_color.rgb = RGBColor(0x1A, 0x2A, 0x1A)
+_etcd_bg.line.fill.solid()
+_etcd_bg.line.fill.fore_color.rgb = ORANGE
+_etcd_bg.line.width = Pt(1.5)
+add_text(s, em(8.8), em(1.6), em(4.0), em(0.5), "etcd  ← we're here", size=20, color=ORANGE, bold=True)
+add_text(s, em(8.8), em(2.1), em(4.0), em(0.4), "CNCF · Go · Raft consensus", size=13, color=GRAY)
+add_multiline(s, em(8.8), em(2.65), em(4.0), em(4.0), [
+    ("▸ Focused: does one thing well", GREEN, False),
+    ("▸ Persistent watch streams (gRPC)", GREEN, False),
+    ("▸ Linearizable by default", GREEN, False),
+    ("▸ Simple to deploy and operate", GREEN, False),
+    ("▸ The Kubernetes standard", GREEN, False),
+], size=15, line_spacing=1.3)
+
+add_notes(s, """Three tools that solve similar coordination problems. Worth knowing the differences.
+
+ZooKeeper is the oldest — it came out of Yahoo and powers much of the Hadoop ecosystem. It's battle-tested in Kafka, HBase, and similar big-data stacks. The main operational pain is the JVM and a client model where watches are one-shot: you register a watch, get notified once, and have to re-register. This makes building reliable clients harder. If you're already in the JVM ecosystem and have ZooKeeper running, it works. If you're starting fresh, the operational overhead is hard to justify.
+
+Consul is broader in scope. It's not just a KV store — it's also service discovery with health checks, a service mesh, and a DNS interface. If you need those features together, Consul is a strong choice. The trade-off is that it's a more complex system to operate, and its consistency model is configurable — which means you need to know which mode you're using when you read from it.
+
+etcd is the focused option. It does one thing: strongly consistent, watch-based key-value storage. The API is gRPC-native, watch streams are persistent (not one-shot), and linearizable reads are the default — not an option you have to remember to enable. It's simpler to operate, well-maintained as a CNCF graduated project, and it's the standard for Kubernetes.
+
+The short version: ZooKeeper if you're in the JVM world and already have it. Consul if you need service discovery and service mesh in one. etcd if you need a clean, consistent, watch-capable KV store — especially with Kubernetes.""")
 
 # ═══════════════════════════════════════════════════════
 #  SLIDE — The parts they teach you
@@ -289,7 +345,7 @@ add_notes(s, """So that's what etcd is on paper. Let's see what the internet has
 
 "Just bump --quota-backend-bytes to 8 GB." The most common Stack Overflow answer when someone hits the space alarm. It treats the symptom. The database is growing because compaction isn't running. Making the bucket bigger just delays the explosion.
 
-"Disk I/O doesn't matter — it's mostly reads." Every write fsyncs to disk before etcd acknowledges it. Twice. A 100ms fsync spike on a shared EBS volume is enough to trigger a leader election. We'll get to exactly why in Section 3.
+"Disk I/O doesn't matter — it's mostly reads." etcd is far more sensitive to disk performance than people expect — and the consequences go beyond slow writes. We'll see exactly why in Section 3.
 
 These aren't edge cases. Each one has caused real production incidents. Let's build the mental model to understand why.""")
 
@@ -375,15 +431,13 @@ _dbox(s, 10.05, 5.62, 2.10, 0.50, "FOLLOWER B", BLUE_BOX, WHITE, size=11, bold=T
 # Leader → followers arrows
 _dline(s, 9.75, 5.20, 8.40, 5.62, YELLOW)
 _dline(s, 9.75, 5.20, 11.10, 5.62, YELLOW)
-add_notes(s, """Three layers, each serving a distinct purpose.
+add_notes(s, """Three layers. Each one will get its own slide — for now let's just name them and understand the relationship.
 
-The Write-Ahead Log is the durability guarantee. Every write is appended to the WAL and flushed to disk before anything else happens. If the process crashes mid-write, nothing is lost — etcd replays the WAL on startup. The WAL is append-only and sequential, which is why disk write throughput matters so much.
+The WAL is durability: writes go here first, before anything else. BoltDB is persistence: the actual stored data. The in-memory index is speed: fast key lookups without hitting the disk on every read.
 
-BoltDB is the persistent storage backend — a B+ tree embedded directly in the etcd process. No separate server, no TCP socket. It stores the actual key-value data, with full revision history. We'll spend the next three slides on what that means in practice.
+Together, orchestrated by Raft across multiple nodes, they give you a consistent, durable, high-throughput key-value store. The diagram on the right shows the topology: a leader with all three layers, follower nodes that mirror the log.
 
-The in-memory index is the lookup layer — a sorted tree in RAM that maps key names to revisions. Without it, every read would require scanning BoltDB. With it, reads are fast even on a large database.
-
-The flow: client writes to the leader, the leader fsyncs to WAL, replicates to followers via Raft, commits to BoltDB once a majority acknowledges. Every step is relevant to production operation.""")
+We'll go deep on each component in the next three slides.""")
 
 # Raft in 60 seconds
 s = std_slide("Raft in 60 seconds", section_num=1)
@@ -403,7 +457,7 @@ One leader at a time. The term number in endpoint status tells you how many lead
 
 All writes go through the leader and commit once a majority of nodes acknowledge. This is why more nodes means slower writes, and why the leader's disk latency is the cluster's throughput ceiling.
 
-The consistency guarantee — no two leaders in the same term — is what gives etcd strong reads. But it also means: if the leader can't heartbeat fast enough because it's waiting on a disk fsync, followers call an election. Disk latency doesn't just slow writes — it can destabilize the entire cluster. That's what we'll demonstrate in Section 3.""")
+The consistency guarantee — no two leaders in the same term — is what gives etcd strong reads. It also has an important performance implication we'll unpack in Section 3.""")
 
 # BoltDB in 60 seconds
 s = std_slide("BoltDB in 60 seconds", section_num=1)
@@ -470,7 +524,7 @@ BoltDB does not store data keyed by key name. It stores data keyed by revision n
 
 So how does `etcdctl get /mykey` work? Two lookups. The in-memory index — treeIndex — maps "/mykey" to its current revision, 102. Then BoltDB fetches the value for revision 102. A fast point lookup on a B+ tree.
 
-This design is what enables MVCC: since BoltDB retains old revision entries, you can ask "give me /mykey at revision 99" and get a historical answer. But it also means the database grows with every write — revision 100, 101, 102 all exist simultaneously. That's what Section 2 is about.""")
+This revision-based layout has some important consequences for how etcd behaves over time. That's exactly what Section 2 is about.""")
 
 # ═══════════════════════════════════════════════════════
 #  SLIDE — The in-memory index
@@ -506,7 +560,7 @@ $ etcdctl get /mykey -w json | jq .kvs[0]
 # lease stored in BoltDB, not in the index""", size=12)
 add_notes(s, """The in-memory index is the layer that makes fast reads and watches possible.
 
-It's called treeIndex in the etcd source — `server/mvcc/keyindex.go`. It uses Google's btree library. For every key, it stores a keyIndex struct: current revision, creation revision, write count, and the full revision history as a slice of generations. That last part is what enables historical reads and catch-up watches — "stream all changes to /mykey since revision 80" is answered from this index.
+It's called treeIndex in the etcd source — `server/mvcc/keyindex.go`. It uses Google's btree library. For every key, it stores a keyIndex struct: current revision, creation revision, write count, and the full revision history as a slice of generations.
 
 It lives entirely in RAM. A cluster with a million keys has a million entries in this tree in memory. Size for it. And the index is not persisted to disk — etcd reconstructs it by replaying the WAL on every startup, which is why startup time scales with database size.
 
@@ -1326,9 +1380,9 @@ Pagination: etcdctl get /registry/ --prefix on a large cluster returns hundreds 
 s = section_slide("How Kubernetes uses etcd", 7, "Case study: the world's most successful etcd user")
 add_notes(s, """Section 7: How Kubernetes uses etcd.
 
-This is the case study. Everything we've covered — MVCC revisions, Watch, leases, quorum, compaction — we're now going to see it in the wild, in the most widely deployed etcd user in the world.
+This is the case study. Everything we've covered so far — we're now going to see it in the wild, in the most widely deployed etcd user in the world.
 
-The point isn't just "this is how Kubernetes works." It's the other direction: now that you understand etcd deeply, you can look at Kubernetes and see exactly why it's designed the way it is. And you can apply the same patterns — watch-based reactivity, revision-based catch-up, lease-based leader election — in your own distributed systems.
+The point isn't just "this is how Kubernetes works." It's the other direction: now that you understand etcd deeply, you can look at Kubernetes and see exactly why it's designed the way it is.
 
 Note: the demos in this section target a Kubernetes cluster with etcd access. A kind single-control-plane cluster works perfectly — just point ETCDCTL_ENDPOINTS at the etcd pod's hostPort.""")
 
