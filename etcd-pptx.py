@@ -10,6 +10,10 @@ from pptx.util import Inches, Pt, Emu
 from pptx.dml.color import RGBColor
 from pptx.enum.text import PP_ALIGN, MSO_ANCHOR
 from pptx.enum.shapes import MSO_SHAPE
+from lxml import etree as _etree
+from pygments import lex
+from pygments.lexers import BashLexer
+from pygments.token import Comment, Name, String, Number, Operator, Punctuation
 
 # ── Colors ──────────────────────────────────────────────
 BG_DARK    = RGBColor(0x1A, 0x1A, 0x2E)
@@ -25,6 +29,37 @@ RED        = RGBColor(0xFF, 0x44, 0x44)
 DARK_ORANGE = RGBColor(0xB3, 0x40, 0x00)
 DARK_GREEN  = RGBColor(0x1A, 0x5C, 0x47)
 BLUE_BOX    = RGBColor(0x1A, 0x2E, 0x50)
+
+# ── Syntax-highlight helpers ─────────────────────────────
+_BASH_LEXER = BashLexer(stripnl=False, stripall=False)
+_NS_A = 'http://schemas.openxmlformats.org/drawingml/2006/main'
+
+def _token_color(ttype, value=''):
+    if ttype in Comment:      return GRAY
+    if ttype in Name.Builtin: return RGBColor(0x56, 0x9C, 0xD6)
+    if ttype in Name.Variable: return ORANGE
+    if ttype in String:       return YELLOW
+    if ttype in Number:       return RGBColor(0xB5, 0xCE, 0xA8)
+    if ttype in Operator or ttype in Punctuation: return WHITE
+    if value.startswith('-'): return LIGHT_GRAY
+    return GREEN
+
+def _add_run(para_p, text, color, size_pt):
+    if not text:
+        return
+    r = _etree.SubElement(para_p, f'{{{_NS_A}}}r')
+    rPr = _etree.SubElement(r, f'{{{_NS_A}}}rPr')
+    rPr.set('lang', 'en-US')
+    rPr.set('dirty', '0')
+    rPr.set('b', '0')
+    rPr.set('sz', str(int(size_pt * 100)))
+    solidFill = _etree.SubElement(rPr, f'{{{_NS_A}}}solidFill')
+    srgbClr   = _etree.SubElement(solidFill, f'{{{_NS_A}}}srgbClr')
+    srgbClr.set('val', str(color))
+    latin = _etree.SubElement(rPr, f'{{{_NS_A}}}latin')
+    latin.set('typeface', 'Cascadia Code')
+    t = _etree.SubElement(r, f'{{{_NS_A}}}t')
+    t.text = text
 
 prs = Presentation()
 prs.slide_width  = Inches(13.333)
@@ -91,14 +126,12 @@ def add_code_block(slide, left, top, width, height, code_text, size=14):
             p = tf.paragraphs[0]
         else:
             p = tf.add_paragraph()
-        p.text = line
-        p.font.size = Pt(size)
-        p.font.color.rgb = GREEN
-        p.font.name = "Cascadia Code"
-        p.font.bold = False
         p.space_before = Pt(0)
         pPr = p._p.get_or_add_pPr()
         pPr.set('algn', 'l')
+        tokens = [(tt, v.rstrip('\n')) for tt, v in lex(line, _BASH_LEXER) if v.strip('\n')]
+        for ttype, value in tokens:
+            _add_run(p._p, value, _token_color(ttype, value), size)
     return shape
 
 def add_accent_bar(slide, left, top, width, height):
@@ -234,7 +267,7 @@ add_multiline(s, em(0.8), em(1.6), em(6), em(5), [
     ("  Atomic compare-and-swap operations", LIGHT_GRAY, False),
     ("", WHITE, False),
     ("Used by: Kubernetes, Patroni, Vitess…", GRAY, False),
-], size=18, line_spacing=1.2)
+], size=17, line_spacing=1.15)
 add_code_block(s, em(7.2), em(1.6), em(5.3), em(3),
 """# The etcd data model
 $ etcdctl put /config/db "postgres"
@@ -257,62 +290,6 @@ Leases are TTL-based keys. Attach a TTL, and the key disappears if nobody renews
 Transactions give you atomic compare-and-swap: "set this key to X, but only if it currently holds value Y". One round trip, no locks.
 
 These four primitives make etcd a natural fit for: distributed configuration, service discovery, distributed locking, and leader election in any clustered system. Kubernetes is the most prominent user, but Patroni uses it for Postgres HA, Vitess for topology metadata. Even CockroachDB uses etcd's Raft library — not etcd itself, but a testament to how foundational the project's components are. The code on the right shows a completely non-Kubernetes example — a plain config key. We'll use the same model throughout.""")
-
-# ═══════════════════════════════════════════════════════
-#  SLIDE — etcd vs the alternatives
-# ═══════════════════════════════════════════════════════
-s = std_slide("etcd vs the alternatives", section_num=0)
-
-# ── ZooKeeper column ──
-add_text(s, em(0.8), em(1.6), em(3.6), em(0.5), "ZooKeeper", size=20, color=ORANGE, bold=True)
-add_text(s, em(0.8), em(2.1), em(3.6), em(0.4), "Apache · Java · ZAB consensus", size=13, color=GRAY)
-add_multiline(s, em(0.8), em(2.65), em(3.6), em(4.0), [
-    ("▸ Hierarchical znodes (filesystem-like)", LIGHT_GRAY, False),
-    ("▸ Watches are one-shot", LIGHT_GRAY, False),
-    ("  must re-register after each event", GRAY, False),
-    ("▸ JVM — heavier to operate", LIGHT_GRAY, False),
-    ("▸ Battle-tested in Kafka, HBase,", LIGHT_GRAY, False),
-    ("  older Hadoop stacks", GRAY, False),
-], size=15, line_spacing=1.3)
-
-# ── Consul column ──
-add_text(s, em(4.6), em(1.6), em(3.8), em(0.5), "Consul", size=20, color=ORANGE, bold=True)
-add_text(s, em(4.6), em(2.1), em(3.8), em(0.4), "HashiCorp · Go · Raft consensus", size=13, color=GRAY)
-add_multiline(s, em(4.6), em(2.65), em(3.8), em(4.0), [
-    ("▸ KV store + service discovery", LIGHT_GRAY, False),
-    ("  + health checks + service mesh", GRAY, False),
-    ("▸ Multiple consistency modes", LIGHT_GRAY, False),
-    ("  (can trade consistency for availability)", GRAY, False),
-    ("▸ DNS interface, ACLs, rich ecosystem", LIGHT_GRAY, False),
-    ("▸ Popular outside Kubernetes", LIGHT_GRAY, False),
-], size=15, line_spacing=1.3)
-
-# ── etcd column (highlighted) ──
-_etcd_bg = s.shapes.add_shape(MSO_SHAPE.RECTANGLE, em(8.6), em(1.4), em(4.4), em(5.7))
-_etcd_bg.fill.solid()
-_etcd_bg.fill.fore_color.rgb = RGBColor(0x1A, 0x2A, 0x1A)
-_etcd_bg.line.fill.solid()
-_etcd_bg.line.fill.fore_color.rgb = ORANGE
-_etcd_bg.line.width = Pt(1.5)
-add_text(s, em(8.8), em(1.6), em(4.0), em(0.5), "etcd  ← we're here", size=20, color=ORANGE, bold=True)
-add_text(s, em(8.8), em(2.1), em(4.0), em(0.4), "CNCF · Go · Raft consensus", size=13, color=GRAY)
-add_multiline(s, em(8.8), em(2.65), em(4.0), em(4.0), [
-    ("▸ Focused: does one thing well", GREEN, False),
-    ("▸ Persistent watch streams (gRPC)", GREEN, False),
-    ("▸ Linearizable by default", GREEN, False),
-    ("▸ Simple to deploy and operate", GREEN, False),
-    ("▸ The Kubernetes standard", GREEN, False),
-], size=15, line_spacing=1.3)
-
-add_notes(s, """Three tools that solve similar coordination problems. Worth knowing the differences.
-
-ZooKeeper is the oldest — it came out of Yahoo and powers much of the Hadoop ecosystem. It's battle-tested in Kafka, HBase, and similar big-data stacks. The main operational pain is the JVM and a client model where watches are one-shot: you register a watch, get notified once, and have to re-register. This makes building reliable clients harder. If you're already in the JVM ecosystem and have ZooKeeper running, it works. If you're starting fresh, the operational overhead is hard to justify.
-
-Consul is broader in scope. It's not just a KV store — it's also service discovery with health checks, a service mesh, and a DNS interface. If you need those features together, Consul is a strong choice. The trade-off is that it's a more complex system to operate, and its consistency model is configurable — which means you need to know which mode you're using when you read from it.
-
-etcd is the focused option. It does one thing: strongly consistent, watch-based key-value storage. The API is gRPC-native, watch streams are persistent (not one-shot), and linearizable reads are the default — not an option you have to remember to enable. It's simpler to operate, well-maintained as a CNCF graduated project, and it's the standard for Kubernetes.
-
-The short version: ZooKeeper if you're in the JVM world and already have it. Consul if you need service discovery and service mesh in one. etcd if you need a clean, consistent, watch-capable KV store — especially with Kubernetes.""")
 
 # ═══════════════════════════════════════════════════════
 #  SLIDE — The parts they teach you
@@ -356,7 +333,9 @@ These aren't edge cases. Each one has caused real production incidents. Let's bu
 #  SLIDE — But isn't etcd being replaced?
 # ═══════════════════════════════════════════════════════
 s = std_slide("But isn't etcd being replaced?", section_num=0)
-add_multiline(s, em(0.8), em(1.6), em(5.8), em(5), [
+
+# Left: context
+add_multiline(s, em(0.8), em(1.6), em(7.5), em(5.0), [
     ("The Kubernetes steering committee", ORANGE, True),
     ("has discussed making the storage backend pluggable.", LIGHT_GRAY, False),
     ("Not because etcd is broken —", LIGHT_GRAY, False),
@@ -366,10 +345,25 @@ add_multiline(s, em(0.8), em(1.6), em(5.8), em(5), [
     ("▸ etcd-compatible gRPC → SQL (Postgres, MySQL, SQLite)", LIGHT_GRAY, False),
     ("▸ k3s uses SQLite in single-server mode, etcd in HA", LIGHT_GRAY, False),
     ("▸ Niche use cases — not production-grade clusters", LIGHT_GRAY, False),
-    ("", WHITE, False),
-    ("The answer:", YELLOW, True),
-    ("No. Every kubeadm, EKS, GKE, AKS control plane runs etcd.", WHITE, False),
 ], size=17, line_spacing=1.3)
+
+# Right: verdict box
+_v_bg = s.shapes.add_shape(MSO_SHAPE.RECTANGLE, em(9.0), em(1.5), em(4.1), em(5.1))
+_v_bg.fill.solid()
+_v_bg.fill.fore_color.rgb = RGBColor(0x1A, 0x2A, 0x1A)
+_v_bg.line.fill.solid()
+_v_bg.line.fill.fore_color.rgb = ORANGE
+_v_bg.line.width = Pt(1.5)
+_v_bg.shadow.inherit = False
+add_text(s, em(9.2), em(1.8), em(3.7), em(0.5), "The answer:", size=14, color=GRAY)
+add_text(s, em(9.2), em(2.4), em(3.7), em(1.5), "No.", size=52, color=ORANGE, bold=True)
+add_multiline(s, em(9.2), em(4.1), em(3.7), em(2.4), [
+    ("Every kubeadm, EKS, GKE,", WHITE, False),
+    ("and AKS control plane runs etcd.", WHITE, False),
+    ("", WHITE, False),
+    ("Kine covers edge and dev.", GRAY, False),
+    ("Not production clusters.", GRAY, False),
+], size=16, line_spacing=1.3)
 add_notes(s, """Before we go deeper, let's address the question I get every time I give a talk about etcd.
 
 The Kubernetes steering committee has had a public discussion about whether etcd should remain the mandatory storage backend. The core question isn't "is etcd bad" — it's "should Kubernetes be storage-backend-agnostic?" etcd was the right choice in 2014. But the ecosystem has matured, and operators have asked for more flexibility.
@@ -508,7 +502,8 @@ add_multiline(s, em(0.8), em(1.6), em(5.8), em(5.2), [
     ("", WHITE, False),
     ("  1.  In-memory index", GREEN, True),
     ("       key name  →  current revision", LIGHT_GRAY, False),
-    ("       (a separate B-tree, rebuilt from WAL on startup)", GRAY, False),
+    ("       (a separate B-tree,", GRAY, False),
+    ("        rebuilt by scanning BoltDB on startup)", GRAY, False),
     ("", WHITE, False),
     ("  2.  BoltDB", GREEN, True),
     ("       revision  →  serialized value  (on disk)", LIGHT_GRAY, False),
@@ -537,7 +532,7 @@ add_multiline(s, em(0.8), em(1.6), em(5.8), em(5.2), [
     ("What it is", ORANGE, True),
     ("A B-tree living entirely in RAM", LIGHT_GRAY, False),
     ("Maps every key name → full revision history", LIGHT_GRAY, False),
-    ("Rebuilt from the WAL on every etcd startup", GRAY, False),
+    ("Rebuilt by scanning BoltDB on every etcd startup", GRAY, False),
     ("", WHITE, False),
     ("What it enables", ORANGE, True),
     ("▸ Fast key-name lookups without scanning BoltDB", LIGHT_GRAY, False),
@@ -548,7 +543,7 @@ add_multiline(s, em(0.8), em(1.6), em(5.8), em(5.2), [
     ("Operational implication", ORANGE, True),
     ("Index lives in process memory — size grows with number of keys", LIGHT_GRAY, False),
     ("Not persisted directly; WAL replay is the recovery path", GRAY, False),
-], size=17, line_spacing=1.2)
+], size=16, line_spacing=1.15)
 add_code_block(s, em(7.0), em(1.6), em(5.8), em(3.2),
 """# The fields exposed via etcdctl get -w json
 $ etcdctl get /mykey -w json | jq .kvs[0]
@@ -584,7 +579,7 @@ add_code_block(s, em(0.8), em(3.2), em(11.5), em(1.5),
 add_multiline(s, em(0.8), em(5.0), em(3), em(0.5), [
     ("Verify:", ORANGE, True),
 ], size=16)
-add_code_block(s, em(0.8), em(5.5), em(11.5), em(1.6),
+add_code_block(s, em(0.8), em(5.5), em(11.5), em(1.3),
 """$ etcdctl version   # API version: 3.x""", size=14)
 add_notes(s, """You have the mental model. Let's build the cluster we'll use for every demo in this talk.
 
@@ -602,7 +597,7 @@ add_code_block(s, em(0.8), em(1.5), em(6.3), em(5.2),
 """# docker-compose.yaml (same block × 3)
 services:
   etcd1:
-    image: quay.io/coreos/etcd:v3.6.8
+    image: gcr.io/etcd-development/etcd:v3.6.8
     command:
       - etcd
       - --name=etcd1
@@ -657,7 +652,7 @@ add_code_block(s, em(0.8), em(1.6), em(11.5), em(4.5),
 |    ENDPOINT    |        ID        | VERSION | DB SIZE | IS LEADER |...
 +----------------+------------------+---------+---------+-----------+...
 | 127.0.0.1:2379 | 8e9e05c52164694d |  3.6.x  |  20 kB  |   true    |...
-| 127.0.0.1:2380 | ...              |  3.6.x  |  20 kB  |   false   |...
+| 127.0.0.1:2381 | ...              |  3.6.x  |  20 kB  |   false   |...
 | 127.0.0.1:2381 | ...              |  3.6.x  |  20 kB  |   false   |...
 +----------------+------------------+---------+---------+-----------+...
 
@@ -714,17 +709,18 @@ _dbox(s, 7.30, 2.36, 4.80, 0.60, "rev 100     \"v1\"", _OLD_BG, GRAY, size=12)
 _dbox(s, 7.30, 3.06, 4.80, 0.60, "rev 101     \"v2\"", _OLD_BG, GRAY, size=12)
 
 # Compaction boundary line
-_dline(s, 7.10, 3.78, 12.30, 3.78, RED)
+_cl = _dline(s, 6.90, 3.78, 12.50, 3.78, YELLOW)
+_cl.line.width = Pt(2.5)
 
-# Current revision row
-_dbox(s, 7.30, 3.85, 4.80, 0.60, "rev 102     \"v3\"   ★", DARK_GREEN, GREEN, size=12)
+# Current revision row — centered between the compaction line and the container bottom
+_dbox(s, 7.30, 4.00, 4.80, 0.60, "rev 102     \"v3\"   ★", DARK_GREEN, GREEN, size=12)
 
 # Annotations below
-add_multiline(s, em(7.10), em(5.00), em(5.20), em(1.10), [
-    ("All 3 exist until compacted", RED, True),
-    ("red line = compact(102) boundary", RED, False),
+add_multiline(s, em(7.10), em(5.00), em(5.20), em(1.50), [
+    ("All 3 exist until compacted", YELLOW, True),
+    ("yellow line = compact(102) boundary", LIGHT_GRAY, False),
     ("etcdctl defrag  reclaims disk after compact", LIGHT_GRAY, False),
-], size=11, line_spacing=1.4)
+], size=13, line_spacing=1.4)
 add_notes(s, """Here's the core concept that surprises nearly everyone the first time.
 
 etcd is not a conventional key-value store. It's an MVCC store — Multi-Version Concurrency Control. Every write increments a global revision counter, and etcd retains every historical version of every key until explicitly compacted.
@@ -851,7 +847,7 @@ _dline(s, 2.50, 4.075, 3.15, 4.075, ORANGE)
 add_text(s, em(2.51), em(3.70), em(0.55), em(0.35), "①", size=11, color=ORANGE, bold=True)
 
 # Leader outline (drawn first)
-_wp_ldr = s.shapes.add_shape(MSO_SHAPE.RECTANGLE, em(3.15), em(2.65), em(4.60), em(3.05))
+_wp_ldr = s.shapes.add_shape(MSO_SHAPE.RECTANGLE, em(3.15), em(2.65), em(4.60), em(3.40))
 _wp_ldr.fill.solid()
 _wp_ldr.fill.fore_color.rgb = RGBColor(0x0D, 0x16, 0x28)
 _wp_ldr.line.fill.solid()
@@ -870,16 +866,16 @@ add_text(s, em(3.45), em(4.50), em(3.80), em(0.40), "④  ← majority ack", siz
 _dbox(s, 3.40, 5.02, 4.10, 0.65, "⑤ BoltDB  —  commit", DARK_GREEN, GREEN, size=12)
 
 # FOLLOWERS
-_dbox(s, 9.00, 3.52, 2.90, 0.72, "FOLLOWER A", BLUE_BOX, WHITE, size=12, bold=True)
+_dbox(s, 9.00, 3.20, 2.90, 0.72, "FOLLOWER A", BLUE_BOX, WHITE, size=12, bold=True)
 _dbox(s, 9.00, 5.02, 2.90, 0.72, "FOLLOWER B", BLUE_BOX, WHITE, size=12, bold=True)
 
 # ③ Raft arrows: leader right → followers
-_dline(s, 7.75, 4.075, 9.00, 3.88, YELLOW)
+_dline(s, 7.75, 4.075, 9.00, 3.56, YELLOW)
 _dline(s, 7.75, 4.075, 9.00, 5.38, YELLOW)
 
 # Bottom insight
-add_multiline(s, em(0.80), em(6.10), em(11.50), em(0.55), [
-    ("Two fsyncs per write: ② WAL fdatasync + ⑤ BoltDB commit  —  disk latency is paid TWICE", YELLOW, True),
+add_multiline(s, em(0.80), em(6.25), em(11.50), em(0.55), [
+    ("≥ 3 fsyncs per write: ② WAL fdatasync + ⑤ BoltDB commit (data pages) + meta page  —  disk latency is paid EVERY time", YELLOW, True),
 ], size=13, line_spacing=1.2)
 add_notes(s, """Let's trace a single write, step by step. Count the disk operations.
 
@@ -893,13 +889,13 @@ Once a majority have written the entry to their own WALs and acknowledged, the e
 
 The committed entry is applied to BoltDB. BoltDB writes its pages and calls its own fsync.
 
-Count: two fsyncs per write. WAL fdatasync on step two, BoltDB commit on step five. Disk latency is paid twice on every single write.
+Count: at least 3 syncs per write. WAL fdatasync on step two (1 sync). BoltDB commit on step five is actually two syncs: one fdatasync for the dirty data pages, then one fsync for the meta page — bbolt's two-phase commit. Disk latency is paid at least 3 times on every single write.
 
-If your P99 fsync is 50ms, your P99 write latency is at least 100ms. If that 50ms stretches to 500ms, the leader misses its heartbeat window and followers call an election.""")
+If your P99 fsync is 50ms, your P99 write latency is at least 150ms. If that 50ms stretches to 500ms, the leader misses its heartbeat window and followers call an election.""")
 
 # Benchmark
 s = std_slide("Benchmark and disk health", section_num=3, is_demo=True)
-add_code_block(s, em(0.8), em(1.6), em(5.8), em(5.5),
+add_code_block(s, em(0.8), em(1.6), em(5.8), em(5.2),
 """# 1. Baseline
 $ etcdctl check perf --load="s"
 PASS: Throughput is 150 writes/s
@@ -907,31 +903,30 @@ PASS: Slowest request took 0.05s
 
 # 2. Simulate slow disk (dd competes with fsyncs)
 $ docker exec -d etcd1 sh -c \\
-  'while true; do dd if=/dev/zero \\
-   of=/etcd-data/filler bs=1M \\
-   count=50 conv=fdatasync 2>/dev/null; done'
+  'while true; do dd if=/dev/zero of=/etcd-data/filler \\
+   bs=1M count=50 conv=fdatasync 2>/dev/null; done'
 
 # 3. Re-run under pressure
 $ etcdctl check perf --load="s"
 FAIL: Throughput is 12 writes/s
 FAIL: Slowest request took 1.23s
 
-# 4. Restore
+# 4. Restore + probe
 $ docker compose restart etcd1
-
-# Quick spot-check (any cluster, any time)
-$ time etcdctl put /test "probe"  # < 10ms = OK
-$ etcdctl endpoint status --write-out=json \\
-    | jq '.[] | {ep:.Endpoint,
-                  total:.Status.dbSize,
-                  inUse:.Status.dbSizeInUse}'
-# large gap between total and inUse → run defrag""", size=12)
-add_multiline(s, em(6.8), em(1.6), em(6.0), em(2.3), [
-    ("Disk type                  Typical fsync latency", ORANGE, True),
-    ("Local NVMe               0.1 - 1 ms", GREEN, False),
-    ("Local SSD                  1 - 5 ms", GREEN, False),
-    ("EBS gp3 / PD SSD         5 - 15 ms", YELLOW, False),
-    ("EBS gp2 / HDD            15 - 100 ms", RED, False),
+$ time etcdctl put /test "probe"  # < 10ms = healthy""", size=12)
+add_multiline(s, em(6.8), em(1.6), em(3.8), em(2.3), [
+    ("Disk type", ORANGE, True),
+    ("Local NVMe", GREEN, False),
+    ("Local SSD", GREEN, False),
+    ("EBS gp3 / PD SSD", YELLOW, False),
+    ("EBS gp2 / HDD", RED, False),
+], size=16, line_spacing=1.3, font_name="Cascadia Code")
+add_multiline(s, em(10.8), em(1.6), em(2.3), em(2.3), [
+    ("Typical fsync", ORANGE, True),
+    ("0.1 - 1 ms", GREEN, False),
+    ("1 - 5 ms", GREEN, False),
+    ("5 - 15 ms", YELLOW, False),
+    ("15 - 100 ms", RED, False),
 ], size=16, line_spacing=1.3, font_name="Cascadia Code")
 add_multiline(s, em(6.8), em(4.1), em(6.0), em(2.8), [
     ("Never run etcd on:", RED, True),
@@ -971,20 +966,40 @@ We've seen what happens when the leader slows down. Now let's talk about what ha
 
 # Quorum
 s = std_slide("Quorum: the math of fault tolerance", section_num=4)
-add_multiline(s, em(0.8), em(1.6), em(5.5), em(5), [
+add_multiline(s, em(0.8), em(1.6), em(5.5), em(1.0), [
     ("Quorum = ⌊n/2⌋ + 1", ORANGE, True),
-    ("", WHITE, False),
-    ("Nodes    Quorum    Fault Tolerance", WHITE, True),
-    ("  1        1           0", RED, False),
-    ("  2        2           0", RED, False),
-    ("  3        2           1  ← sweet spot", GREEN, False),
-    ("  5        3           2", GREEN, False),
-    ("  7        4           3", LIGHT_GRAY, False),
-    ("", WHITE, False),
+    ("⌊ ⌋ = floor (round down)", GRAY, False),
+], size=18, line_spacing=1.2)
+# Table — three explicit columns
+add_multiline(s, em(0.8), em(2.7), em(1.6), em(2.8), [
+    ("Nodes", WHITE, True),
+    ("1", RED, False),
+    ("2", RED, False),
+    ("3", GREEN, False),
+    ("5", GREEN, False),
+    ("7", LIGHT_GRAY, False),
+], size=17, line_spacing=1.25)
+add_multiline(s, em(2.5), em(2.7), em(1.6), em(2.8), [
+    ("Quorum", WHITE, True),
+    ("1", RED, False),
+    ("2", RED, False),
+    ("2", GREEN, False),
+    ("3", GREEN, False),
+    ("4", LIGHT_GRAY, False),
+], size=17, line_spacing=1.25)
+add_multiline(s, em(4.1), em(2.7), em(2.2), em(2.8), [
+    ("Fault tolerance", WHITE, True),
+    ("0", RED, False),
+    ("0", RED, False),
+    ("1  ← sweet spot", GREEN, False),
+    ("2", GREEN, False),
+    ("3", LIGHT_GRAY, False),
+], size=17, line_spacing=1.25)
+add_multiline(s, em(0.8), em(5.4), em(5.5), em(1.4), [
     ("Why not 4 or 6 nodes?", YELLOW, True),
     ("Same tolerance as 3 and 5,", LIGHT_GRAY, False),
     ("but more replication overhead", LIGHT_GRAY, False),
-], size=18, line_spacing=1.2)
+], size=16, line_spacing=1.2)
 # ── Diagram: 3 nodes with quorum (right column, triangle layout) ──
 # Connections first (so node boxes render on top)
 _dline(s, 9.75, 3.10, 8.15, 4.30, GRAY)   # etcd1 → etcd2
@@ -992,8 +1007,8 @@ _dline(s, 9.75, 3.10, 11.35, 4.30, GRAY)  # etcd1 → etcd3
 _dline(s, 9.05, 4.60, 10.45, 4.60, GRAY)  # etcd2 — etcd3
 
 # Leader node (top of triangle)
+add_text(s, em(8.80), em(2.10), em(1.90), em(0.35), "LEADER", size=10, color=ORANGE, bold=True, align=PP_ALIGN.CENTER)
 _dbox(s, 8.85, 2.50, 1.80, 0.60, "etcd1", ORANGE, WHITE, size=13, bold=True)
-add_text(s, em(8.80), em(3.12), em(1.90), em(0.32), "LEADER", size=10, color=ORANGE, bold=True, align=PP_ALIGN.CENTER)
 
 # Follower nodes (bottom-left and bottom-right)
 _dbox(s, 7.25, 4.30, 1.80, 0.60, "etcd2", BLUE_BOX, WHITE, size=13, bold=True)
@@ -1100,7 +1115,7 @@ add_multiline(s, em(0.8), em(1.6), em(5.6), em(2.8), [
     ("  a full snapshot instead", LIGHT_GRAY, False),
     ("▸ Either way: no operator action needed", GREEN, False),
 ], size=16, line_spacing=1.3)
-add_multiline(s, em(0.8), em(4.6), em(5.6), em(2.5), [
+add_multiline(s, em(0.8), em(4.6), em(5.6), em(2.2), [
     ("Data directory wiped or corrupted", RED, True),
     ("", WHITE, False),
     ("Does NOT self-heal:", LIGHT_GRAY, False),
@@ -1151,7 +1166,7 @@ Let's make sure the answer is yes.""")
 
 # Snapshot save/restore + automation
 s = std_slide("Snapshot: backup and restore", section_num=5, is_demo=True)
-add_code_block(s, em(0.8), em(1.6), em(5.8), em(5.0),
+add_code_block(s, em(0.8), em(1.6), em(11.8), em(5.0),
 """# 1. BACKUP
 $ etcdctl snapshot save /backup/etcd-snap.db
 Snapshot saved at /backup/etcd-snap.db
@@ -1171,17 +1186,6 @@ $ etcdctl snapshot restore /backup/etcd-snap.db \\
 # - New cluster ID generated
 # - All members must be restored
 #   from the same snapshot""", size=12)
-add_multiline(s, em(7.0), em(1.6), em(5.9), em(4.5), [
-    ("Best practices:", ORANGE, True),
-    ("", WHITE, False),
-    ("▸ Backup every 30 min (minimum)", LIGHT_GRAY, False),
-    ("▸ 7 days retention minimum", LIGHT_GRAY, False),
-    ("▸ Copy to off-cluster storage (S3, GCS)", LIGHT_GRAY, False),
-    ("", WHITE, False),
-    ("▸ Test restores regularly!", RED, True),
-    ("  A backup you've never restored", LIGHT_GRAY, False),
-    ("  from is not a backup.", LIGHT_GRAY, False),
-], size=17, line_spacing=1.3)
 add_notes(s, """A snapshot is a consistent point-in-time copy of the entire etcd database. One command.
 
 [Run: etcdctl snapshot save /tmp/etcd-snap.db]
@@ -1213,23 +1217,33 @@ You now have the full mental model. Let's talk about how to diagnose problems qu
 
 # Rolling upgrades
 s = std_slide("Rolling upgrades: safe procedure", section_num=6)
-add_multiline(s, em(0.8), em(1.6), em(7.5), em(5), [
+add_multiline(s, em(0.8), em(1.6), em(5.8), em(5.0), [
     ("Golden rules:", ORANGE, True),
     ("", WHITE, False),
     ("1.  Snapshot before you start", RED, True),
     ("2.  One member at a time", LIGHT_GRAY, False),
-    ("3.  Never skip minor versions  (3.4 → 3.5 → 3.6)", YELLOW, False),
+    ("3.  Never skip minor versions", YELLOW, False),
+    ("    3.4 → 3.5 → 3.6  (not 3.4 → 3.6)", GRAY, False),
     ("4.  Upgrade followers first, leader last", LIGHT_GRAY, False),
     ("5.  Health-check between each step", LIGHT_GRAY, False),
-    ("", WHITE, False),
-    ("etcdctl move-leader", ORANGE, True),
-    ("Transfers leadership on demand — lets you", LIGHT_GRAY, False),
-    ("choose exactly when the ~1s write blip happens", LIGHT_GRAY, False),
 ], size=18, line_spacing=1.35)
-add_multiline(s, em(0.8), em(6.0), em(11.5), em(1.1), [
-    ("Full step-by-step procedure:", GRAY, False),
-    ("etcd.io/docs/v3.6/op-guide/upgrading", ORANGE, False),
-], size=15, line_spacing=1.2)
+add_code_block(s, em(7.0), em(1.6), em(5.9), em(5.0),
+"""# Per-member procedure:
+
+# 1. Snapshot
+$ etcdctl snapshot save pre-upgrade.db
+
+# 2. Health check
+$ etcdctl endpoint health --cluster
+
+# 3. Transfer leadership (leader only)
+$ etcdctl move-leader <follower-id>
+# ↑ picks when the ~1s write blip happens
+
+# 4. Restart the member
+$ systemctl restart etcd
+
+# Repeat from 2 for each member""", size=12)
 add_notes(s, """Rolling upgrades are routine, but a mistake here means the control plane is down.
 
 Two rules that aren't obvious. Never skip minor versions — on-disk format changes happen between them. Jumping from 3.4 directly to 3.6 risks a data format incompatibility that the upgrade guide explicitly warns against.
@@ -1242,35 +1256,34 @@ Ten minutes of careful work. One brief write blip at the very end. The full proc
 
 # Metrics
 s = std_slide("Metrics to monitor", section_num=6)
-add_text(s, em(0.8), em(1.5), em(11.5), em(0.4),
-         "Alert on these — they tell you something is wrong before it becomes an incident", size=14, color=GRAY)
+
+add_text(s, em(0.8), em(1.5), em(5.9), em(0.40), "Alert on these:", size=16, color=ORANGE, bold=True)
+add_text(s, em(7.0), em(1.5), em(5.8), em(0.40), "Also watch:", size=16, color=GRAY)
+
 critical = [
-    ("etcd_server_has_leader", "= 0  →  no leader, every write failing", RED),
+    ("etcd_server_has_leader", "= 0  →  no leader, writes failing", RED),
     ("etcd_disk_wal_fsync_duration_seconds", "p99 > 10ms  →  disk problem, leader at risk", YELLOW),
     ("etcd_server_leader_changes_seen_total", "rising rate  →  instability (disk or network)", YELLOW),
     ("etcd_server_proposals_failed_total", "> 0  →  can't reach quorum", RED),
 ]
-y = em(2.1)
+y = em(2.05)
 for metric, desc, color in critical:
-    add_text(s, em(0.8), y, em(7.2), em(0.42), metric, size=14, color=GREEN, font_name="Cascadia Code")
-    add_text(s, em(8.1), y, em(5.0), em(0.42), desc, size=14, color=color)
-    y += em(0.55)
+    add_text(s, em(0.8), y, em(5.9), em(0.42), metric, size=15, color=GREEN, font_name="Cascadia Code")
+    add_text(s, em(1.2), y + em(0.42), em(5.5), em(0.38), desc, size=14, color=color)
+    y += em(0.97)
 
-add_accent_bar(s, em(0.8), em(4.55), em(11.5), em(0.04))
-add_text(s, em(0.8), em(4.7), em(11.5), em(0.4),
-         "Also watch:", size=14, color=GRAY)
 secondary = [
     ("etcd_disk_backend_commit_duration_seconds", "p99 < 25ms", LIGHT_GRAY),
-    ("etcd_mvcc_db_total_size_in_bytes", "vs  _in_use  →  gap = defrag opportunity", LIGHT_GRAY),
+    ("etcd_mvcc_db_total_size_in_bytes", "gap vs _in_use_in_bytes → time to defrag", LIGHT_GRAY),
     ("etcd_network_peer_round_trip_time_seconds", "inter-node latency", LIGHT_GRAY),
 ]
-y = em(5.2)
+y = em(2.05)
 for metric, desc, color in secondary:
-    add_text(s, em(0.8), y, em(7.2), em(0.38), metric, size=12, color=GREEN, font_name="Cascadia Code")
-    add_text(s, em(8.1), y, em(5.0), em(0.38), desc, size=12, color=color)
-    y += em(0.48)
+    add_text(s, em(7.0), y, em(5.8), em(0.42), metric, size=15, color=GREEN, font_name="Cascadia Code")
+    add_text(s, em(7.4), y + em(0.42), em(5.4), em(0.38), desc, size=14, color=color)
+    y += em(0.97)
 
-add_multiline(s, em(0.8), em(6.9), em(11.5), em(0.6), [
+add_multiline(s, em(0.8), em(6.5), em(11.5), em(0.40), [
     ("kube-prometheus-stack ships etcd alerts out of the box  ·  github.com/prometheus-community/helm-charts", GRAY, False),
 ], size=13, line_spacing=1.2)
 add_notes(s, """Four metrics that should have alerts before anything else. These are your early warning system.
@@ -1319,7 +1332,7 @@ add_multiline(s, em(7.0), em(1.6), em(5.9), em(3.0), [
     ("After compact + defrag:", GRAY, False),
     ("$ etcdctl alarm disarm", GREEN, False),
 ], size=15, line_spacing=1.3)
-add_multiline(s, em(7.0), em(5.0), em(5.9), em(2.5), [
+add_multiline(s, em(7.0), em(5.0), em(5.9), em(1.9), [
     ("Ready-made alert rules:", ORANGE, True),
     ("kube-prometheus-stack", LIGHT_GRAY, False),
     ("github.com/prometheus-community/", LIGHT_GRAY, False),
@@ -1354,7 +1367,7 @@ $ etcdctl endpoint hashkv --write-out=table
 
 # Instant disk health probe on any live cluster
 $ time etcdctl put /probe x   # should complete in < 10ms""", size=13)
-add_multiline(s, em(0.8), em(5.0), em(11.5), em(2.2), [
+add_multiline(s, em(0.8), em(5.0), em(11.5), em(1.9), [
     ("Projects:", ORANGE, True),
     ("github.com/ahrtr/etcd-defrag  ·  safe defrag with pre-flight health checks", LIGHT_GRAY, False),
     ("github.com/openshift/etcdhelper  ·  decode protobuf values stored by Kubernetes", LIGHT_GRAY, False),
@@ -1385,6 +1398,57 @@ This is the case study. Everything we've covered so far — we're now going to s
 The point isn't just "this is how Kubernetes works." It's the other direction: now that you understand etcd deeply, you can look at Kubernetes and see exactly why it's designed the way it is.
 
 Note: the demos in this section target a Kubernetes cluster with etcd access. A kind single-control-plane cluster works perfectly — just point ETCDCTL_ENDPOINTS at the etcd pod's hostPort.""")
+
+# ═══════════════════════════════════════════════════════
+#  SLIDE — Connecting to etcd in Kubernetes
+# ═══════════════════════════════════════════════════════
+s = std_slide("Connecting to etcd in Kubernetes", section_num=7)
+add_multiline(s, em(0.8), em(1.6), em(5.8), em(5.0), [
+    ("Static pod in kube-system", ORANGE, True),
+    ("Managed directly by kubelet, not the scheduler", LIGHT_GRAY, False),
+    ("Protected by mTLS — no unauthenticated access", LIGHT_GRAY, False),
+    ("", WHITE, False),
+    ("The image is distroless", ORANGE, True),
+    ("No shell. kubectl exec -- sh won't work.", RED, False),
+    ("Pass etcdctl commands directly.", LIGHT_GRAY, False),
+    ("", WHITE, False),
+    ("Cert paths on the control-plane node", ORANGE, True),
+    ("/etc/kubernetes/pki/etcd/ca.crt", GREEN, False),
+    ("/etc/kubernetes/pki/etcd/healthcheck-client.crt", GREEN, False),
+    ("/etc/kubernetes/pki/etcd/healthcheck-client.key", GREEN, False),
+    ("", WHITE, False),
+    ("healthcheck-client is created by kubeadm", GRAY, False),
+    ("specifically for operator access", GRAY, False),
+], size=16, line_spacing=1.2)
+add_code_block(s, em(7.0), em(1.6), em(6.0), em(5.0),
+"""# Option A: kubectl exec (no shell needed)
+$ kubectl -n kube-system exec \\
+    etcd-<control-plane-node> -- \\
+    etcdctl \\
+    --cacert=/etc/kubernetes/pki/etcd/ca.crt \\
+    --cert=/etc/kubernetes/pki/etcd/healthcheck-client.crt \\
+    --key=/etc/kubernetes/pki/etcd/healthcheck-client.key \\
+    endpoint health
+
+# Option B: SSH to the control-plane node
+$ export ETCDCTL_CACERT=/etc/kubernetes/pki/etcd/ca.crt
+$ export ETCDCTL_CERT=/etc/kubernetes/pki/etcd/healthcheck-client.crt
+$ export ETCDCTL_KEY=/etc/kubernetes/pki/etcd/healthcheck-client.key
+$ export ETCDCTL_ENDPOINTS=https://127.0.0.1:2379
+$ etcdctl endpoint health""", size=12)
+add_notes(s, """Before we explore Kubernetes keys and watches, we need to actually get in.
+
+etcd in a kubeadm cluster is a static pod — kubelet reads the manifest from /etc/kubernetes/manifests/etcd.yaml and manages it directly. It won't appear in kubectl get pods without explicitly filtering by -l component=etcd because it's a mirror pod.
+
+Important: modern etcd images are distroless. There is no sh, no bash, no busybox. kubectl exec -- sh will return "executable not found". You have to pass the etcdctl command directly after --.
+
+Two approaches that actually work:
+
+Option A: kubectl exec — pass etcdctl and its flags directly on the command line. The certificates are mounted inside the pod at /etc/kubernetes/pki/etcd/, so you can reference them as absolute paths. Use healthcheck-client.crt — it's the cert kubeadm generates specifically for client access to etcd, and it works from both inside and outside the pod.
+
+Option B: SSH to the control-plane node and run etcdctl from there. Use the healthcheck-client cert — kubeadm generates it specifically for this purpose. It has the right CN to authenticate as a client against etcd's mTLS setup. Point to https://127.0.0.1:2379. Export the four env vars once and all subsequent etcdctl commands pick them up.
+
+For managed clusters (GKE, EKS, AKS): you don't have direct access — the control plane is opaque. This is a self-hosted / kubeadm scenario.""")
 
 # Kubernetes keys
 s = std_slide("Exploring /registry/", section_num=7)
@@ -1430,7 +1494,7 @@ $ kubectl run nginx --image=nginx
 
 # → The watch shows the PUT event in real time
 # This is exactly what kubelet does""", size=13)
-add_multiline(s, em(0.8), em(6.25), em(11.5), em(0.9), [
+add_multiline(s, em(0.8), em(6.15), em(11.5), em(0.8), [
     ("⚠  ErrCompacted:", YELLOW, True),
     ("If a watcher lags behind the compaction point, etcd closes the stream with ErrCompacted.", LIGHT_GRAY, False),
     ("You must re-list all keys (GET /prefix) and resume watching from the current revision.", LIGHT_GRAY, False),
@@ -1458,7 +1522,7 @@ add_multiline(s, em(0.8), em(1.6), em(5.6), em(2.5), [
     ("Defragmentation: NOT automatic", RED, True),
     ("You must run it. Nobody does it for you.", LIGHT_GRAY, False),
 ], size=17, line_spacing=1.3)
-add_code_block(s, em(0.8), em(4.3), em(5.6), em(2.8),
+add_code_block(s, em(0.8), em(4.3), em(5.6), em(2.5),
 """# Check kube-apiserver compaction setting
 $ kubectl -n kube-system get pod \\
     kube-apiserver-<node> -o yaml \\
@@ -1480,9 +1544,9 @@ add_multiline(s, em(6.7), em(1.6), em(6.0), em(2.5), [
     ("", WHITE, False),
     ("Safe defrag order:", ORANGE, True),
     ("Followers first · leader last", YELLOW, False),
-    ("(leader defrag causes a brief re-election)", GRAY, False),
+    ("(if defrag exceeds election timeout, a re-election may occur)", GRAY, False),
 ], size=16, line_spacing=1.2)
-add_code_block(s, em(6.7), em(4.3), em(6.0), em(2.8),
+add_code_block(s, em(6.7), em(4.3), em(6.0), em(2.5),
 """# Defrag all members (run periodically)
 $ etcdctl defrag \\
     --endpoints=\\
@@ -1516,7 +1580,7 @@ add_multiline(s, em(0.8), em(1.6), em(11), em(4.5), [
 ], size=18, line_spacing=1.3)
 add_notes(s, """kube-scheduler and kube-controller-manager both run as multiple replicas for HA. But you only want one scheduler making decisions at a time. How do they coordinate?
 
-Via etcd leases. The replica that acquires the lease is the active leader. It must renew every 2 seconds — if it stops, the lease expires in 15 seconds and a standby takes over. Standard distributed lock pattern.
+Via etcd leases. The replica that acquires the lease is the active leader. It attempts to renew every 2 seconds (retryPeriod). If it cannot renew within 10 seconds (renewDeadline), it voluntarily releases leadership. A standby waits up to 15 seconds (leaseDuration) before forcing an acquisition. Standard distributed lock pattern.
 
 Observe it live: kubectl get leases -n kube-system.
 
@@ -1582,7 +1646,7 @@ add_text(s, em(0.8), em(5.2), em(11.5), em(0.6),
          size=16, color=ORANGE)
 add_notes(s, """Thank you! Happy to take questions.
 
-Slides and demo code — including the docker-compose.yaml — are at the link on screen. You can also find me at condenso.tech or look up CoNDENSE.tech.
+Slides and demo code — including the docker-compose.yaml — are at the link on screen. You can also find me at condense.tech or look up CoNDENSE.tech.
 
 [Prepared questions:]
 
