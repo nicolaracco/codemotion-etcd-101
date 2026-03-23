@@ -13,6 +13,7 @@ services:
       - --initial-cluster=etcd1=http://etcd1:2380,etcd2=http://etcd2:2380,etcd3=http://etcd3:2380
       - --initial-cluster-token=etcd-lab
       - --initial-cluster-state=new
+      #- --quota-backend-bytes=3145728
     ports:
       - "2379:2379"
 
@@ -30,6 +31,7 @@ services:
       - --initial-cluster=etcd1=http://etcd1:2380,etcd2=http://etcd2:2380,etcd3=http://etcd3:2380
       - --initial-cluster-token=etcd-lab
       - --initial-cluster-state=new
+      #- --quota-backend-bytes=3145728
     ports:
       - "2381:2379"
 
@@ -47,5 +49,6 @@ services:
       - --initial-cluster=etcd1=http://etcd1:2380,etcd2=http://etcd2:2380,etcd3=http://etcd3:2380
       - --initial-cluster-token=etcd-lab
       - --initial-cluster-state=new
+      #- --quota-backend-bytes=3145728
     ports:
       - "2383:2379"

@@ -756,34 +756,86 @@ add_notes(s, """We start with 20KB. I'm going to write the same key five thousan
 
 Two point three megabytes. For one key. Five thousand revisions, all retained.
 
-Scale that to a production Kubernetes cluster: hundreds of objects reconciled per second, every second, indefinitely. Without compaction, etcd grows until it hits its quota and stops accepting writes. That quota is 2 gigabytes by default.
+We're at 2.3 MB. Our lab quota is 3 MB. What happens if we keep writing?""")
 
-The next two slides are about preventing that.""")
+
+# Real scenario: 2GB limit
+s = std_slide("Real scenario: the 2 GB limit", section_num=2, is_demo=True)
+add_multiline(s, em(0.8), em(1.6), em(5.8), em(5.2), [
+    ("--quota-backend-bytes", ORANGE, True),
+    ("Default: 2 GB  |  This demo: 3 MB", GRAY, False),
+    ("", WHITE, False),
+    ("When the quota is hit:", WHITE, False),
+    ("1.  NOSPACE alarm fires", YELLOW, False),
+    ("2.  Cluster goes READ-ONLY instantly", RED, True),
+    ("3.  All writes rejected", LIGHT_GRAY, False),
+    ("4.  Kubernetes stops reconciling", LIGHT_GRAY, False),
+    ("", WHITE, False),
+    ("Recovery:", ORANGE, True),
+    ("compact → defrag → alarm disarm", LIGHT_GRAY, False),
+], size=17, line_spacing=1.25)
+add_code_block(s, em(6.9), em(1.6), em(5.9), em(5.2),
+"""# quota: 3 MB — DB currently at ~2.3 MB
+# VALUE still set — keep writing...
+
+$ for i in $(seq 5001 7000); do
+    etcdctl put /demo/key "${VALUE}-${i}"
+  done
+# Error: mvcc: database space exceeded
+
+# Alarm is set:
+$ etcdctl alarm list
+memberID:... alarm:NOSPACE
+
+# All writes now blocked:
+$ etcdctl put /demo/key "blocked"
+# Error: mvcc: database space exceeded""", size=12)
+add_notes(s, """This is not hypothetical. It has brought down production clusters.
+
+We're at 2.3 MB with a 3 MB quota — same failure mode as production, just reachable in seconds instead of weeks. VALUE is still set from the previous demo.
+
+[Continue the for loop from seq 5001 — it will error partway through with "mvcc: database space exceeded"]
+
+That error is what every client sees the moment the quota is hit. Not a graceful degradation — an immediate hard stop on all writes.
+
+[Run: etcdctl alarm list — show NOSPACE]
+
+[Try: etcdctl put /demo/key "blocked" — confirm rejected]
+
+Now let's recover.""")
 
 # Compaction + Defrag
 s = std_slide("Compaction ≠ Defragmentation", section_num=2, is_demo=True)
-add_multiline(s, em(0.8), em(1.6), em(5.5), em(2.5), [
+add_multiline(s, em(0.8), em(1.6), em(5.5), em(3.2), [
     ("Compaction", ORANGE, True),
     ("Removes old revisions from the logical DB", LIGHT_GRAY, False),
     ("BUT does not free disk space", RED, True),
     ("", WHITE, False),
     ("Defragmentation", ORANGE, True),
-    ("Recompacts the BoltDB file", LIGHT_GRAY, False),
-    ("Frees the actual space", GREEN, True),
-], size=18, line_spacing=1.2)
-add_code_block(s, em(7), em(1.6), em(5.5), em(4),
+    ("Rewrites the BoltDB file from scratch", LIGHT_GRAY, False),
+    ("Frees the actual disk space", GREEN, True),
+    ("", WHITE, False),
+    ("Prevention:", ORANGE, True),
+    ("--auto-compaction-mode=periodic", GREEN, False),
+    ("--auto-compaction-retention=5m", GREEN, False),
+], size=17, line_spacing=1.2)
+add_code_block(s, em(7), em(1.6), em(5.5), em(5.0),
 """# 1. Compact up to current revision
 $ REV=$(etcdctl endpoint status \\
   --write-out=json | \\
   jq '.[0].Status.header.revision')
 $ etcdctl compact $REV
 
-# DB size: still ~2.3 MB!
+# DB size: still ~3 MB!
 
-# 2. Defrag
+# 2. Defrag (reclaims disk)
 $ etcdctl defrag
 
-# DB size: ~20 KB ✓""", size=13)
+# DB size: ~20 KB ✓
+
+# 3. Disarm the NOSPACE alarm
+$ etcdctl alarm disarm
+# Writes enabled again ✓""", size=13)
 add_notes(s, """Two operations. Both required. Many people run the first and think they're done.
 
 Compaction tells etcd "forget everything before this revision." The logical history is gone. But BoltDB marks those pages as free space — available for reuse — without shrinking the file. The OS still sees the same file size.
@@ -791,39 +843,15 @@ Compaction tells etcd "forget everything before this revision." The logical hist
 Defragmentation rewrites the BoltDB file from scratch, containing only live data. That's when disk is actually reclaimed.
 
 [Run: REV=$(etcdctl endpoint status ...) && etcdctl compact $REV]
-[Check size — still ~2.3 MB]
+[Check size — still ~3 MB]
 [Run: etcdctl defrag]
 [Check size — ~20 KB]
+[Run: etcdctl alarm disarm]
+[Try a write — confirm it works again]
 
-Two point three megabytes down to 20 kilobytes.
+Three megabytes down to 20 kilobytes, and writes are back.
 
 For production: --auto-compaction-mode=periodic --auto-compaction-retention=5m handles compaction automatically. Then schedule periodic defrag — weekly is usually enough — and monitor the gap between dbSize and dbSizeInUse in endpoint status.""")
-
-# Real scenario: 2GB limit
-s = std_slide("Real scenario: the 2 GB limit", section_num=2)
-add_multiline(s, em(0.8), em(1.6), em(11), em(5), [
-    ("etcd has a default hard limit: --quota-backend-bytes = 2 GB", RED, True),
-    ("", WHITE, False),
-    ("What happens when you reach it:", WHITE, False),
-    ("", WHITE, False),
-    ("1. etcd triggers the NOSPACE alarm", YELLOW, False),
-    ("2. The cluster goes into READ-ONLY mode", RED, True),
-    ("3. All writes are rejected — clients get an error", LIGHT_GRAY, False),
-    ("4. Any system backed by etcd stops functioning", LIGHT_GRAY, False),
-    ("5. General panic", LIGHT_GRAY, False),
-    ("", WHITE, False),
-    ("Prevention: --auto-compaction-mode=periodic", GREEN, False),
-    ("                  --auto-compaction-retention=5m", GREEN, False),
-], size=18, line_spacing=1.2)
-add_notes(s, """This is not hypothetical. It has brought down production clusters.
-
-When the BoltDB file reaches the quota, etcd triggers NOSPACE and immediately switches to read-only mode. Every write is rejected. Every controller that tries to update state gets an error. The entire Kubernetes cluster stops reconciling.
-
-Recovery — compact, defrag, disarm alarm — takes time you don't want to spend at 3am with a production system down.
-
-The prevention is two flags: --auto-compaction-mode=periodic and --auto-compaction-retention=5m. etcd compacts every 5 minutes, keeping only the last 5 minutes of history. Database stays bounded. You never hit the quota.
-
-Check whether these flags are set on your cluster today. If they're not, add them. And don't just bump the quota — that buys time, it doesn't fix the growth.""")
 
 # ═══════════════════════════════════════════════════════
 #  SECTION 3 — Write Amplification
