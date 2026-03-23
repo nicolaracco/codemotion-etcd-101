@@ -617,7 +617,6 @@ add_code_block(s, em(7.2), em(1.5), em(5.3), em(5.2),
 $ docker compose up -d
 
 # Configure etcdctl
-$ export ETCDCTL_API=3
 $ export ETCDCTL_ENDPOINTS=\\
     http://localhost:2379,\\
     http://localhost:2381,\\
@@ -638,7 +637,7 @@ Each node declares the other two via --initial-cluster. This is how Raft peers f
 No TLS for the lab. In production you'd use mutual TLS for both peer and client communication, but HTTP keeps demo commands clean and readable.
 
 [Run: docker compose up -d]
-[Run: export ETCDCTL_API and ETCDCTL_ENDPOINTS]
+[Run: export ETCDCTL_ENDPOINTS]
 [Run: etcdctl endpoint health]
 
 Three healthy. Let's see what we can already learn about this cluster.""")
@@ -738,23 +737,24 @@ add_code_block(s, em(0.8), em(1.6), em(11.5), em(4.5),
 $ etcdctl endpoint status --write-out=json | jq '.[] | .Status.dbSize'
 20480
 
-# Write the same key 10,000 times
-$ for i in $(seq 1 10000); do
-    etcdctl put /demo/key "value-$i"
+# Write the same key 5,000 times
+$ VALUE=$(head -c 256 /dev/urandom | base64)
+$ for i in $(seq 1 5000); do
+    etcdctl put /demo/key "${VALUE}-${i}"
   done
 
 # State after
 $ etcdctl endpoint status --write-out=json | jq '.[] | .Status.dbSize'
-2621440   # ~2.5 MB for ONE key!
+2392064   # ~2.3 MB for ONE key!
 
-# 10,000 revisions all retained""", size=13)
-add_notes(s, """We start with 20KB. I'm going to write the same key ten thousand times — same key, different values.
+# 5,000 revisions all retained""", size=13)
+add_notes(s, """We start with 20KB. I'm going to write the same key five thousand times — same key, larger values.
 
-[Run the for loop — takes about 30 seconds]
+[Pre-generate VALUE with /dev/urandom | base64, then run the for loop]
 
 [Run: etcdctl endpoint status]
 
-Two and a half megabytes. For one key. Ten thousand revisions, all retained.
+Two point three megabytes. For one key. Five thousand revisions, all retained.
 
 Scale that to a production Kubernetes cluster: hundreds of objects reconciled per second, every second, indefinitely. Without compaction, etcd grows until it hits its quota and stops accepting writes. That quota is 2 gigabytes by default.
 
@@ -778,12 +778,12 @@ $ REV=$(etcdctl endpoint status \\
   jq '.[0].Status.header.revision')
 $ etcdctl compact $REV
 
-# DB size: still ~2.5 MB!
+# DB size: still ~2.3 MB!
 
 # 2. Defrag
 $ etcdctl defrag
 
-# DB size: ~25 KB ✓""", size=13)
+# DB size: ~20 KB ✓""", size=13)
 add_notes(s, """Two operations. Both required. Many people run the first and think they're done.
 
 Compaction tells etcd "forget everything before this revision." The logical history is gone. But BoltDB marks those pages as free space — available for reuse — without shrinking the file. The OS still sees the same file size.
@@ -791,11 +791,11 @@ Compaction tells etcd "forget everything before this revision." The logical hist
 Defragmentation rewrites the BoltDB file from scratch, containing only live data. That's when disk is actually reclaimed.
 
 [Run: REV=$(etcdctl endpoint status ...) && etcdctl compact $REV]
-[Check size — still 2.5MB]
+[Check size — still ~2.3 MB]
 [Run: etcdctl defrag]
-[Check size — ~25KB]
+[Check size — ~20 KB]
 
-Two and a half megabytes down to 25 kilobytes.
+Two point three megabytes down to 20 kilobytes.
 
 For production: --auto-compaction-mode=periodic --auto-compaction-retention=5m handles compaction automatically. Then schedule periodic defrag — weekly is usually enough — and monitor the gap between dbSize and dbSizeInUse in endpoint status.""")
 
@@ -1254,12 +1254,10 @@ One node at a time. Health check between each step. Never proceed if the cluster
 
 Ten minutes of careful work. One brief write blip at the very end. The full procedure with exact commands is at etcd.io/docs — no need to memorize the steps, just know the rules.""")
 
-# Metrics
-s = std_slide("Metrics to monitor", section_num=6)
+# Metrics + checklist (merged)
+s = std_slide("Metrics & emergency checklist", section_num=6)
 
-add_text(s, em(0.8), em(1.5), em(5.9), em(0.40), "Alert on these:", size=16, color=ORANGE, bold=True)
-add_text(s, em(7.0), em(1.5), em(5.8), em(0.40), "Also watch:", size=16, color=GRAY)
-
+add_text(s, em(0.8), em(1.5), em(5.8), em(0.40), "Alert on these:", size=16, color=ORANGE, bold=True)
 critical = [
     ("etcd_server_has_leader", "= 0  →  no leader, writes failing", RED),
     ("etcd_disk_wal_fsync_duration_seconds", "p99 > 10ms  →  disk problem, leader at risk", YELLOW),
@@ -1268,90 +1266,42 @@ critical = [
 ]
 y = em(2.05)
 for metric, desc, color in critical:
-    add_text(s, em(0.8), y, em(5.9), em(0.42), metric, size=15, color=GREEN, font_name="Cascadia Code")
-    add_text(s, em(1.2), y + em(0.42), em(5.5), em(0.38), desc, size=14, color=color)
-    y += em(0.97)
+    add_text(s, em(0.8), y, em(5.8), em(0.42), metric, size=15, color=GREEN, font_name="Cascadia Code")
+    add_text(s, em(1.2), y + em(0.42), em(5.4), em(0.38), desc, size=14, color=color)
+    y += em(0.92)
 
-secondary = [
-    ("etcd_disk_backend_commit_duration_seconds", "p99 < 25ms", LIGHT_GRAY),
-    ("etcd_mvcc_db_total_size_in_bytes", "gap vs _in_use_in_bytes → time to defrag", LIGHT_GRAY),
-    ("etcd_network_peer_round_trip_time_seconds", "inter-node latency", LIGHT_GRAY),
-]
-y = em(2.05)
-for metric, desc, color in secondary:
-    add_text(s, em(7.0), y, em(5.8), em(0.42), metric, size=15, color=GREEN, font_name="Cascadia Code")
-    add_text(s, em(7.4), y + em(0.42), em(5.4), em(0.38), desc, size=14, color=color)
-    y += em(0.97)
-
-add_multiline(s, em(0.8), em(6.5), em(11.5), em(0.40), [
-    ("kube-prometheus-stack ships etcd alerts out of the box  ·  github.com/prometheus-community/helm-charts", GRAY, False),
-], size=13, line_spacing=1.2)
-add_notes(s, """Four metrics that should have alerts before anything else. These are your early warning system.
-
-etcd_server_has_leader at zero means the cluster has no leader and every write is failing. Alert immediately, no grace period.
-
-etcd_disk_wal_fsync_duration_seconds p99 above 10ms means the leader is at risk of missing its heartbeat window. This is an early warning — alert before it causes elections, not after.
-
-etcd_server_leader_changes_seen_total should be a flat line in production. A rising rate means instability, almost always disk or network. Alert on rate of change.
-
-etcd_server_proposals_failed_total above zero in production means the cluster can't reach quorum.
-
-The secondary metrics are worth watching in dashboards but typically don't need paging alerts. The db size gap tells you when to defrag. Backend commit duration gives you a second disk health signal.
-
-If you're using kube-prometheus-stack, the etcd alert rules come included — you just need to make sure the etcd endpoints are scraped.""")
-
-# Alerts + alarm list
-s = std_slide("When things go wrong: a checklist", section_num=6)
-add_multiline(s, em(0.8), em(1.6), em(5.8), em(5.2), [
-    ("Emergency checklist:", ORANGE, True),
-    ("", WHITE, False),
+add_text(s, em(7.0), em(1.5), em(5.8), em(0.40), "Emergency checklist:", size=16, color=ORANGE, bold=True)
+add_multiline(s, em(7.0), em(2.05), em(5.8), em(4.6), [
     ("1.  etcdctl endpoint health --cluster", LIGHT_GRAY, False),
     ("    Are all nodes reachable?", GRAY, False),
-    ("", WHITE, False),
     ("2.  etcdctl endpoint status --write-out=table", LIGHT_GRAY, False),
-    ("    Who is leader? db size? Raft index diverging?", GRAY, False),
-    ("", WHITE, False),
+    ("    Leader? db size? index diverging?", GRAY, False),
     ("3.  etcdctl alarm list", LIGHT_GRAY, False),
-    ("    NOSPACE alarm? → compact + defrag + alarm disarm", GRAY, False),
-    ("", WHITE, False),
+    ("    NOSPACE? → compact + defrag + disarm", GRAY, False),
     ("4.  etcdctl endpoint hashkv", LIGHT_GRAY, False),
-    ("    Hashes differ? → a node has diverged", GRAY, False),
-    ("", WHITE, False),
-    ("5.  Check fsync latency (p99 WAL metric)", LIGHT_GRAY, False),
-    ("", WHITE, False),
-    ("6.  Restore from snapshot", RED, True),
-    ("    Last resort: --force-new-cluster", RED, False),
-], size=15, line_spacing=1.2)
-add_multiline(s, em(7.0), em(1.6), em(5.9), em(3.0), [
-    ("Internal alarms", ORANGE, True),
-    ("etcd has its own alarm system,", LIGHT_GRAY, False),
-    ("separate from Prometheus.", LIGHT_GRAY, False),
-    ("", WHITE, False),
-    ("NOSPACE  →  quota hit, cluster read-only", YELLOW, False),
-    ("", WHITE, False),
-    ("After compact + defrag:", GRAY, False),
-    ("$ etcdctl alarm disarm", GREEN, False),
-], size=15, line_spacing=1.3)
-add_multiline(s, em(7.0), em(5.0), em(5.9), em(1.9), [
-    ("Ready-made alert rules:", ORANGE, True),
-    ("kube-prometheus-stack", LIGHT_GRAY, False),
-    ("github.com/prometheus-community/", LIGHT_GRAY, False),
-    ("  helm-charts", LIGHT_GRAY, False),
-    ("", WHITE, False),
-    ("etcd runbook:", LIGHT_GRAY, False),
-    ("etcd.io/docs/v3.6/op-guide/maintenance", LIGHT_GRAY, False),
-], size=14, line_spacing=1.3)
-add_notes(s, """Two alarm systems to keep separate in your mental model.
+    ("    Hashes differ? → node diverged", GRAY, False),
+    ("5.  p99 WAL fsync latency high?", LIGHT_GRAY, False),
+    ("6.  Restore from snapshot  ← last resort", RED, True),
+], size=14, line_spacing=1.2)
 
-Prometheus is external observability — it scrapes etcd's metrics endpoint and fires alerts when thresholds are crossed. If you're on kube-prometheus-stack, etcd alert rules are included.
+add_multiline(s, em(0.8), em(6.4), em(11.5), em(0.40), [
+    ("kube-prometheus-stack ships etcd alerts out of the box  ·  github.com/prometheus-community/helm-charts", GRAY, False),
+], size=13, line_spacing=1.2)
+add_notes(s, """Four metrics that should have alerts before anything else.
 
-etcd has its own internal alarm system, separate from Prometheus. NOSPACE is the one that matters: it fires when the database hits the quota and the cluster goes read-only. Clear it after compact and defrag with etcdctl alarm disarm.
+etcd_server_has_leader at zero means no leader — every write is failing. Alert with no grace period.
 
-[Demo: etcdctl alarm list to show current state]
+etcd_disk_wal_fsync_duration_seconds p99 above 10ms means the leader is at risk of missing its heartbeat window. Alert before it causes elections, not after.
 
-The checklist on the left is the order I work through when something feels wrong. Health first — know which nodes are reachable. Status next — identify the leader and spot any db size anomalies or index divergence. Alarms — check for NOSPACE. hashkv — after a partition, verify all nodes agree on data. Then latency. Restore only as a last resort.
+etcd_server_leader_changes_seen_total should be a flat line. A rising rate means instability — almost always disk or network.
 
-Each step narrows the problem space. Usually you find it at step 2 or 3.""")
+etcd_server_proposals_failed_total above zero means the cluster can't reach quorum.
+
+The checklist is the order I work through when something feels wrong. Health first — know which nodes are reachable. Status next — identify the leader, spot db size anomalies or index divergence. Alarm list — check for NOSPACE (quota hit, cluster goes read-only; clear it with etcdctl alarm disarm after compact and defrag). hashkv — after a partition, verify all nodes agree on data. Then latency. Restore only as a last resort.
+
+Each step narrows the problem space. Usually you find it at step 2 or 3.
+
+If you're on kube-prometheus-stack, etcd alert rules are included — just make sure the etcd endpoints are scraped.""")
 
 # ═══════════════════════════════════════════════════════
 #  SLIDE — Advanced troubleshooting tips
@@ -1614,7 +1564,7 @@ add_text(s, em(0.8), em(5.8), em(11), em(0.5),
          "etcd is not magic. It's engineering. Treat it like the critical database it is.",
          size=20, color=YELLOW, bold=True)
 add_text(s, em(0.8), em(6.5), em(11), em(0.5),
-         "github.com/etcd-io/etcd  ·  etcd.io/docs  ·  [your contacts / social]",
+         "github.com/etcd-io/etcd  ·  etcd.io/docs",
          size=16, color=GRAY)
 add_notes(s, """Three concrete actions. Monday morning.
 
@@ -1641,9 +1591,6 @@ add_accent_bar(s, em(0.8), em(4.0), em(2), em(0.06))
 add_text(s, em(0.8), em(4.4), em(11.5), em(0.6),
          "Nicola Racco  ·  CoNDENSE.tech",
          size=18, color=GRAY)
-add_text(s, em(0.8), em(5.2), em(11.5), em(0.6),
-         "Slides and demo: github.com/[your-repo]/etcd-101-codemotion",
-         size=16, color=ORANGE)
 add_notes(s, """Thank you! Happy to take questions.
 
 Slides and demo code — including the docker-compose.yaml — are at the link on screen. You can also find me at condense.tech or look up CoNDENSE.tech.

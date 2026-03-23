@@ -21,7 +21,6 @@ uv run python etcd-pptx.py
 **Run the lab cluster (3-node etcd via Docker Compose):**
 ```bash
 docker compose up -d
-export ETCDCTL_API=3
 export ETCDCTL_ENDPOINTS=http://localhost:2379,http://localhost:2381,http://localhost:2383
 etcdctl endpoint health
 ```
