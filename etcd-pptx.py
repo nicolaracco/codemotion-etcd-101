@@ -924,37 +924,29 @@ If your P99 fsync is 50ms, your P99 write latency is at least 150ms. If that 50m
 # Benchmark
 s = std_slide("Benchmark and disk health", section_num=3, is_demo=True)
 add_code_block(s, em(0.8), em(1.6), em(5.8), em(5.2),
-"""# 1. Baseline
+"""# Benchmark write throughput + tail latency
 $ etcdctl check perf --load="s"
 PASS: Throughput is 150 writes/s
 PASS: Slowest request took 0.05s
 
-# 2. Simulate slow disk (dd competes with fsyncs)
-$ docker exec -d etcd1 sh -c \\
-  'while true; do dd if=/dev/zero of=/etcd-data/filler \\
-   bs=1M count=50 conv=fdatasync 2>/dev/null; done'
+# What a degraded cluster looks like:
+# FAIL: Throughput is 12 writes/s
+# FAIL: Slowest request took 1.23s
 
-# 3. Re-run under pressure
-$ etcdctl check perf --load="s"
-FAIL: Throughput is 12 writes/s
-FAIL: Slowest request took 1.23s
+# Quick fsync proxy — run on any live cluster:
+$ time etcdctl put /test "probe"
+real    0m0.008s   # < 10ms = healthy
 
-# 4. Restore + probe
-$ docker compose restart etcd1
-$ time etcdctl put /test "probe"  # < 10ms = healthy""", size=12)
-add_multiline(s, em(6.8), em(1.6), em(3.8), em(2.3), [
-    ("Disk type", ORANGE, True),
-    ("Local NVMe", GREEN, False),
-    ("Local SSD", GREEN, False),
-    ("EBS gp3 / PD SSD", YELLOW, False),
-    ("EBS gp2 / HDD", RED, False),
-], size=16, line_spacing=1.3, font_name="Cascadia Code")
-add_multiline(s, em(10.8), em(1.6), em(2.3), em(2.3), [
-    ("Typical fsync", ORANGE, True),
-    ("0.1 - 1 ms", GREEN, False),
-    ("1 - 5 ms", GREEN, False),
-    ("5 - 15 ms", YELLOW, False),
-    ("15 - 100 ms", RED, False),
+# If latency is high, check:
+$ etcdctl endpoint status \\
+    --write-out=table
+# look at DB SIZE and RAFT TERM churn""", size=12)
+add_multiline(s, em(6.8), em(1.6), em(6.0), em(2.3), [
+    ("Disk type             Typical fsync", ORANGE, True),
+    ("Local NVMe            0.1 –   1 ms", GREEN,  False),
+    ("Local SSD               1 –   5 ms", GREEN,  False),
+    ("EBS gp3 / PD SSD        5 –  15 ms", YELLOW, False),
+    ("EBS gp2 / HDD          15 – 100 ms", RED,    False),
 ], size=16, line_spacing=1.3, font_name="Cascadia Code")
 add_multiline(s, em(6.8), em(4.1), em(6.0), em(2.8), [
     ("Never run etcd on:", RED, True),
@@ -963,24 +955,15 @@ add_multiline(s, em(6.8), em(4.1), em(6.0), em(2.8), [
     ("▸ Any HDD (fsync latency too high)", LIGHT_GRAY, False),
     ("▸ A shared disk with other high-I/O workloads", LIGHT_GRAY, False),
 ], size=15, line_spacing=1.3)
-add_notes(s, """etcdctl check perf measures throughput and tail latency. Let's establish a baseline first.
+add_notes(s, """etcdctl check perf measures write throughput and tail latency. Run this before and after any infrastructure change — disk upgrade, VM resize, storage migration.
 
 [Run: etcdctl check perf --load="s"]
 
-On Docker we won't get NVMe numbers, but the shape of the output — throughput and tail latency — is what matters.
+On Docker we won't get NVMe numbers, but the shape matters. A healthy cluster passes both checks. A degraded one fails throughput and shows a slowest request in the hundreds of milliseconds.
 
-Now let's slow the disk. dd with conv=fdatasync forces a real sync after every block, competing directly with etcd's WAL fsyncs on the same device. No special tools, just dd.
+The "FAIL: Slowest request took 1.23s" output is what you see on a cluster with disk pressure — the kind of numbers that appear quietly at 3am when EBS burst credits drain.
 
-[Run: docker exec -d etcd1 sh -c 'while true; do dd … conv=fdatasync …; done']
-[Run: etcdctl check perf --load="s"]
-
-Throughput collapses. Tail latency spikes. You may also see the Raft term increment — followers timing out the leader under disk pressure.
-
-[Run: docker compose restart etcd1]
-
-Recovers immediately.
-
-Two habits to take from this: `time etcdctl put /test probe` is your instant fsync proxy on any live cluster — under 10ms means disk is healthy. The gap between dbSize and dbSizeInUse in endpoint status tells you how much a defrag would reclaim.
+Two habits: check perf as a smoke test after any change, and `time etcdctl put /test probe` as a quick fsync proxy on any live cluster. Under 10ms means disk is healthy. Over 100ms means the leader is at risk.
 
 EBS gp2 is the most common production trap: performs fine until burst credits drain, then fsync spikes, the leader gets deposed, debugging takes hours.""")
 
@@ -1066,7 +1049,7 @@ Five nodes makes sense only if you genuinely need to survive two simultaneous fa
 s = std_slide("Losing a node", section_num=4, is_demo=True)
 add_code_block(s, em(0.8), em(1.6), em(11.5), em(4.5),
 """# Initial state: 3 healthy nodes
-$ etcdctl endpoint health --cluster
+$ etcdctl endpoint health
 http://localhost:2379 is healthy
 http://localhost:2381 is healthy
 http://localhost:2383 is healthy
@@ -1106,7 +1089,10 @@ $ docker stop etcd1 etcd2
 $ etcdctl put /test "hello"
 # Error: etcdserver: request timed out
 
-# The cluster is ALIVE but read-only""", size=13)
+# The cluster is ALIVE but read-only
+
+# Restore before the next demo
+$ docker start etcd1 etcd2""", size=13)
 add_multiline(s, em(0.8), em(4.5), em(11), em(2.5), [
     ("Without quorum:", RED, True),
     ("▸ Linearizable reads fail", LIGHT_GRAY, False),
@@ -1133,7 +1119,7 @@ One important nuance: there are two read modes. Linearizable reads — the defau
 Quorum restored. Writes resume immediately.""")
 
 # Demo: node can't reconcile
-s = std_slide("When a restarted node can't reconcile", section_num=4)
+s = std_slide("When a restarted node can't reconcile", section_num=4, is_demo=True)
 add_multiline(s, em(0.8), em(1.6), em(5.6), em(2.8), [
     ("Data intact  (docker stop / start)", GREEN, True),
     ("", WHITE, False),
@@ -1152,29 +1138,34 @@ add_multiline(s, em(0.8), em(4.6), em(5.6), em(2.2), [
     ("▸ Writes may appear to hang while the cluster waits", LIGHT_GRAY, False),
 ], size=16, line_spacing=1.3)
 add_code_block(s, em(6.9), em(1.6), em(6.0), em(5.0),
-"""# Recovery: treat it as a new member
+"""# 1. Wipe etcd2's data dir
+$ docker compose rm -sv etcd2
+$ docker compose up -d etcd2
 
-# 1. Identify the ghost member
-$ etcdctl member list
-# abc123, unstarted, etcd2, ...
+# member list shows config, not process health
+# broken node still shows as "started"
+$ etcdctl --endpoints=http://localhost:2379 \\
+    member list
+# abc123, started, etcd2, ...
 
-# 2. Remove the dead member
+# 2. Remove the ghost member
 $ etcdctl member remove abc123
 
 # 3. Re-add as a fresh member
 $ etcdctl member add etcd2 \\
     --peer-urls=http://etcd2:2380
 
-# 4. Restart node with:
-#    --initial-cluster-state=existing
-#    (not "new" — that creates a new cluster)
-
+# 4. Restart (--initial-cluster-state=existing)
 $ docker compose up -d etcd2""", size=12)
 add_notes(s, """In our previous demos, nodes kept their data directories. That's the easy case — Raft replays missing entries, or if too much has been compacted, the leader sends a full snapshot. Fully automatic, no operator action needed.
 
 The harder case: the data directory is gone. docker compose down -v, a failed disk, an accidental rm -rf. The node comes back with an empty directory — it doesn't know its own member ID, it can't prove its identity to the cluster.
 
 From the cluster's perspective, this is an existing member that's not responding — not a new node trying to join. The cluster keeps waiting for it. If it was a quorum member, writes hang.
+
+Important: etcdctl member list shows cluster membership configuration, not process health. A stopped or broken node still appears as "started" — that field means "this member was started at some point and has a known data directory", not "the process is running right now". To check actual health, use etcdctl endpoint health.
+
+The "unstarted" status only appears after a member remove + member add cycle — meaning the cluster knows about the member but it has never been started in that registration.
 
 The fix: treat it as a new member. Remove the dead member with etcdctl member remove — the cluster immediately adjusts quorum to the remaining nodes. Re-add with etcdctl member add, which generates a fresh member ID. Restart with --initial-cluster-state=existing, not "new" — "new" would try to bootstrap a conflicting cluster and get rejected. "existing" means "join the running cluster."
 
@@ -1196,18 +1187,19 @@ Let's make sure the answer is yes.""")
 s = std_slide("Snapshot: backup and restore", section_num=5, is_demo=True)
 add_code_block(s, em(0.8), em(1.6), em(11.8), em(5.0),
 """# 1. BACKUP
-$ etcdctl snapshot save /backup/etcd-snap.db
-Snapshot saved at /backup/etcd-snap.db
+$ etcdctl --endpoints=http://localhost:2379 \\
+    snapshot save etcd-snap.db
+Snapshot saved at etcd-snap.db
 
-$ etcdctl snapshot status \\
-    /backup/etcd-snap.db --write-out=table
+$ etcdutl snapshot status \\
+    etcd-snap.db --write-out=table
 # hash, revision, total keys, total size
 
 # 2. SIMULATE DISASTER
 $ docker compose down -v   # wipe all data
 
 # 3. RESTORE
-$ etcdctl snapshot restore /backup/etcd-snap.db \\
+$ etcdutl snapshot restore etcd-snap.db \\
     --data-dir=./etcd1-data
 
 # ⚠️  WARNING:
@@ -1216,8 +1208,8 @@ $ etcdctl snapshot restore /backup/etcd-snap.db \\
 #   from the same snapshot""", size=12)
 add_notes(s, """A snapshot is a consistent point-in-time copy of the entire etcd database. One command.
 
-[Run: etcdctl snapshot save /tmp/etcd-snap.db]
-[Run: etcdctl snapshot status --write-out=table]
+[Run: etcdctl --endpoints=http://localhost:2379 snapshot save etcd-snap.db]
+[Run: etcdutl snapshot status --write-out=table]
 
 Hash for integrity verification, revision at backup time, total keys, file size. These numbers tell you whether the snapshot is complete before you ever need to restore from it.
 
@@ -1227,7 +1219,7 @@ Now let's simulate a complete disaster.
 
 Everything gone. Let's restore.
 
-[Run: etcdctl snapshot restore /tmp/etcd-snap.db --data-dir=./etcd1-data]
+[Run: etcdutl snapshot restore etcd-snap.db --data-dir=./etcd1-data]
 
 Three things to know about restore. First: a new cluster ID is generated — the restored cluster is a new cluster from etcd's perspective. Second: every member must be restored from the same snapshot — you cannot mix a restored member with a live one. Third: any writes after the snapshot point are permanently lost.
 
@@ -1259,7 +1251,8 @@ add_code_block(s, em(7.0), em(1.6), em(5.9), em(5.0),
 """# Per-member procedure:
 
 # 1. Snapshot
-$ etcdctl snapshot save pre-upgrade.db
+$ etcdctl --endpoints=http://localhost:2379 \\
+    snapshot save pre-upgrade.db
 
 # 2. Health check
 $ etcdctl endpoint health --cluster
