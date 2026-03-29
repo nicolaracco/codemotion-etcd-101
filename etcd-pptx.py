@@ -292,6 +292,108 @@ Transactions give you atomic compare-and-swap: "set this key to X, but only if i
 These four primitives make etcd a natural fit for: distributed configuration, service discovery, distributed locking, and leader election in any clustered system. Kubernetes is the most prominent user, but Patroni uses it for Postgres HA, Vitess for topology metadata. Even CockroachDB uses etcd's Raft library — not etcd itself, but a testament to how foundational the project's components are. The code on the right shows a completely non-Kubernetes example — a plain config key. We'll use the same model throughout.""")
 
 # ═══════════════════════════════════════════════════════
+#  SLIDE — Lab Setup: Install tools
+# ═══════════════════════════════════════════════════════
+s = std_slide("Lab Setup — Install tools (macOS)", section_num=0)
+add_multiline(s, em(0.8), em(1.6), em(5.5), em(2.5), [
+    ("No Kubernetes needed for this lab!", ORANGE, True),
+    ("Just Docker Desktop and etcdctl", LIGHT_GRAY, False),
+], size=20, line_spacing=1.5)
+add_code_block(s, em(0.8), em(3.2), em(11.5), em(1.5),
+"""$ brew install etcd   # ships etcdctl — the etcd CLI""", size=14)
+add_multiline(s, em(0.8), em(5.0), em(3), em(0.5), [
+    ("Verify:", ORANGE, True),
+], size=16)
+add_code_block(s, em(0.8), em(5.5), em(11.5), em(1.3),
+"""$ etcdctl version   # API version: 3.x""", size=14)
+add_notes(s, """Before any theory, let's get our hands on a real cluster.
+
+No Kubernetes, no cloud account. Just Docker Desktop and etcdctl.
+
+[Run: etcdctl version]
+
+API version 3. That's all we need.""")
+
+# ═══════════════════════════════════════════════════════
+#  SLIDE — Lab Setup: Docker Compose cluster
+# ═══════════════════════════════════════════════════════
+s = std_slide("Lab Setup — 3-node etcd cluster", section_num=0)
+add_code_block(s, em(0.8), em(1.5), em(6.3), em(5.2),
+"""# docker-compose.yaml (same block × 3)
+services:
+  etcd1:
+    image: gcr.io/etcd-development/etcd:v3.6.8
+    command:
+      - etcd
+      - --name=etcd1
+      - --listen-client-urls=http://0.0.0.0:2379
+      - --advertise-client-urls=http://etcd1:2379
+      - --listen-peer-urls=http://0.0.0.0:2380
+      - --initial-advertise-peer-urls=http://etcd1:2380
+      - --initial-cluster=etcd1=http://etcd1:2380,
+                           etcd2=http://etcd2:2380,
+                           etcd3=http://etcd3:2380
+      - --initial-cluster-state=new
+    ports: ["2379:2379"]
+  etcd2: ...  # ports: ["2381:2379"]
+  etcd3: ...  # ports: ["2383:2379"]""", size=12)
+add_code_block(s, em(7.2), em(1.5), em(5.3), em(5.2),
+"""# Start the cluster
+$ docker compose up -d
+
+# Configure etcdctl
+$ export ETCDCTL_ENDPOINTS=\\
+    http://localhost:2379,\\
+    http://localhost:2381,\\
+    http://localhost:2383
+
+# Verify
+$ etcdctl endpoint health
+http://localhost:2379 is healthy
+http://localhost:2381 is healthy
+http://localhost:2383 is healthy
+
+$ etcdctl endpoint status \\
+    --write-out=table""", size=12)
+add_notes(s, """Three nodes, three containers, three exposed ports.
+
+Each node declares the other two via --initial-cluster. This is how Raft peers find each other at bootstrap. --initial-cluster-state=new tells each node "you are forming a fresh cluster" — as opposed to "existing", which means "join a running cluster". We'll come back to that distinction during the recovery demo.
+
+No TLS for the lab. In production you'd use mutual TLS for both peer and client communication, but HTTP keeps demo commands clean and readable.
+
+[Run: docker compose up -d]
+[Run: export ETCDCTL_ENDPOINTS]
+[Run: etcdctl endpoint health]
+
+Three healthy. Let's explore.""")
+
+# Demo: Getting to know our cluster
+s = std_slide("Getting to know our cluster", section_num=0, is_demo=True)
+add_code_block(s, em(0.8), em(1.6), em(11.5), em(4.5),
+"""$ etcdctl endpoint status --write-out=table
+
++----------------+------------------+---------+---------+-----------+...
+|    ENDPOINT    |        ID        | VERSION | DB SIZE | IS LEADER |...
++----------------+------------------+---------+---------+-----------+...
+| 127.0.0.1:2379 | 8e9e05c52164694d |  3.6.x  |  20 kB  |   true    |...
+| 127.0.0.1:2381 | ...              |  3.6.x  |  20 kB  |   false   |...
+| 127.0.0.1:2381 | ...              |  3.6.x  |  20 kB  |   false   |...
++----------------+------------------+---------+---------+-----------+...
+
+# Observe: leader, raft term, raft index, db size""", size=13)
+add_notes(s, """etcdctl endpoint status with table output gives us a complete picture in one command.
+
+Endpoint, member ID, version, database size, who is the leader — and in the full output, the Raft term and Raft index.
+
+The term starts at 1 and increments with every leader election. A rising term in production means instability. The index is the Raft log length — how many operations have committed. A large divergence between nodes means one is lagging.
+
+[Run: etcdctl endpoint status --write-out=table]
+
+Notice the DB SIZE column — about 20KB for a fresh cluster. We'll come back to that number later — it's going to grow in a way that surprises almost everyone.
+
+Now let's bust some myths.""")
+
+# ═══════════════════════════════════════════════════════
 #  SLIDE — The parts they teach you
 # ═══════════════════════════════════════════════════════
 s = prs.slides.add_slide(prs.slide_layouts[6])
@@ -327,7 +429,7 @@ add_notes(s, """So that's what etcd is on paper. Let's see what the internet has
 
 "Disk I/O doesn't matter — it's mostly reads." etcd is far more sensitive to disk performance than people expect — and the consequences go beyond slow writes. We'll see exactly why in Section 3.
 
-These aren't edge cases. Each one has caused real production incidents. Let's build the mental model to understand why.""")
+These aren't edge cases. Each one has caused real production incidents. Let's now understand why — starting from the architecture.""")
 
 # ═══════════════════════════════════════════════════════
 #  SLIDE — But isn't etcd being replaced?
@@ -483,6 +585,16 @@ $ docker exec etcd1 sh -c \\
   'ls -lh /etcd-data/member/snap/db'
 
 -rw------- 1 root root 20.0K db""", size=13)
+add_multiline(s, em(7.4), em(4.6), em(5.1), em(2.2), [
+    ("Meta pages  (crash safety)", ORANGE, True),
+    ("2 meta pages alternate on each commit", LIGHT_GRAY, False),
+    ("Each holds: B+ tree root, freelist, txn ID", GRAY, False),
+    ("", WHITE, False),
+    ("Two-phase commit:", LIGHT_GRAY, False),
+    ("① Data pages + fdatasync", LIGHT_GRAY, False),
+    ("② Meta page + fsync  ← commit point", YELLOW, False),
+    ("Crash? Other meta page → last valid state", GRAY, False),
+], size=13, line_spacing=1.2)
 add_notes(s, """BoltDB is the component that causes most of the operational surprises in production.
 
 It's embedded in the etcd process — no external server, single file on disk. That file IS your database. When you take a snapshot, you're copying this file. When you restore, you're replacing this file.
@@ -490,6 +602,8 @@ It's embedded in the etcd process — no external server, single file on disk. T
 Reads use memory-mapped I/O. The OS maps the file into virtual address space — once a page is in the page cache, reads don't hit the storage device. This is why etcd's memory footprint should ideally cover the entire database: evicted pages become disk reads.
 
 Writes are serialized, one transaction at a time. In practice this is not a constraint: Raft already serializes writes through the leader, so BoltDB never sees concurrent writes.
+
+Meta pages are how BoltDB achieves crash safety. The db file has two meta pages — page 0 and page 1 — each containing a pointer to the root of the B+ tree, the freelist location, and the current transaction ID. On every commit, BoltDB writes to whichever meta page wasn't used last. The two-phase commit is: first, write all dirty data pages and fdatasync. Second, write the new meta page and fsync. That second fsync is the commit point. If the process crashes between the two, the previous meta page still points to a fully consistent state. This is why etcd does ≥ 3 fsyncs per write: one for WAL, one for BoltDB data pages, one for BoltDB meta page.
 
 In a moment you'll see this file in our lab cluster. But before we spin it up — let me show you how BoltDB actually stores etcd's data, because it's not what most people expect.""")
 
@@ -564,107 +678,7 @@ It lives entirely in RAM. A cluster with a million keys has a million entries in
 
 The code block on the right shows what you can observe via `etcdctl get -w json`: create_revision, mod_revision, version — these map directly to the keyIndex struct. Note that the lease field is stored in BoltDB, not in the treeIndex.
 
-Now let's spin up the cluster.""")
-
-# ═══════════════════════════════════════════════════════
-#  SLIDE — Lab Setup: Install tools
-# ═══════════════════════════════════════════════════════
-s = std_slide("Lab Setup — Install tools (macOS)", section_num=0)
-add_multiline(s, em(0.8), em(1.6), em(5.5), em(2.5), [
-    ("No Kubernetes needed for this lab!", ORANGE, True),
-    ("Just Docker Desktop and etcdctl", LIGHT_GRAY, False),
-], size=20, line_spacing=1.5)
-add_code_block(s, em(0.8), em(3.2), em(11.5), em(1.5),
-"""$ brew install etcd   # ships etcdctl — the etcd CLI""", size=14)
-add_multiline(s, em(0.8), em(5.0), em(3), em(0.5), [
-    ("Verify:", ORANGE, True),
-], size=16)
-add_code_block(s, em(0.8), em(5.5), em(11.5), em(1.3),
-"""$ etcdctl version   # API version: 3.x""", size=14)
-add_notes(s, """You have the mental model. Let's build the cluster we'll use for every demo in this talk.
-
-No Kubernetes, no cloud account. Just Docker Desktop and etcdctl.
-
-[Run: etcdctl version]
-
-API version 3. That's all we need.""")
-
-# ═══════════════════════════════════════════════════════
-#  SLIDE — Lab Setup: Docker Compose cluster
-# ═══════════════════════════════════════════════════════
-s = std_slide("Lab Setup — 3-node etcd cluster", section_num=0)
-add_code_block(s, em(0.8), em(1.5), em(6.3), em(5.2),
-"""# docker-compose.yaml (same block × 3)
-services:
-  etcd1:
-    image: gcr.io/etcd-development/etcd:v3.6.8
-    command:
-      - etcd
-      - --name=etcd1
-      - --listen-client-urls=http://0.0.0.0:2379
-      - --advertise-client-urls=http://etcd1:2379
-      - --listen-peer-urls=http://0.0.0.0:2380
-      - --initial-advertise-peer-urls=http://etcd1:2380
-      - --initial-cluster=etcd1=http://etcd1:2380,
-                           etcd2=http://etcd2:2380,
-                           etcd3=http://etcd3:2380
-      - --initial-cluster-state=new
-    ports: ["2379:2379"]
-  etcd2: ...  # ports: ["2381:2379"]
-  etcd3: ...  # ports: ["2383:2379"]""", size=12)
-add_code_block(s, em(7.2), em(1.5), em(5.3), em(5.2),
-"""# Start the cluster
-$ docker compose up -d
-
-# Configure etcdctl
-$ export ETCDCTL_ENDPOINTS=\\
-    http://localhost:2379,\\
-    http://localhost:2381,\\
-    http://localhost:2383
-
-# Verify
-$ etcdctl endpoint health
-http://localhost:2379 is healthy
-http://localhost:2381 is healthy
-http://localhost:2383 is healthy
-
-$ etcdctl endpoint status \\
-    --write-out=table""", size=12)
-add_notes(s, """Three nodes, three containers, three exposed ports.
-
-Each node declares the other two via --initial-cluster. This is how Raft peers find each other at bootstrap. --initial-cluster-state=new tells each node "you are forming a fresh cluster" — as opposed to "existing", which means "join a running cluster". We'll come back to that distinction during the recovery demo.
-
-No TLS for the lab. In production you'd use mutual TLS for both peer and client communication, but HTTP keeps demo commands clean and readable.
-
-[Run: docker compose up -d]
-[Run: export ETCDCTL_ENDPOINTS]
-[Run: etcdctl endpoint health]
-
-Three healthy. Let's see what we can already learn about this cluster.""")
-
-# Demo: Getting to know our cluster
-s = std_slide("Getting to know our cluster", section_num=1, is_demo=True)
-add_code_block(s, em(0.8), em(1.6), em(11.5), em(4.5),
-"""$ etcdctl endpoint status --write-out=table
-
-+----------------+------------------+---------+---------+-----------+...
-|    ENDPOINT    |        ID        | VERSION | DB SIZE | IS LEADER |...
-+----------------+------------------+---------+---------+-----------+...
-| 127.0.0.1:2379 | 8e9e05c52164694d |  3.6.x  |  20 kB  |   true    |...
-| 127.0.0.1:2381 | ...              |  3.6.x  |  20 kB  |   false   |...
-| 127.0.0.1:2381 | ...              |  3.6.x  |  20 kB  |   false   |...
-+----------------+------------------+---------+---------+-----------+...
-
-# Observe: leader, raft term, raft index, db size""", size=13)
-add_notes(s, """etcdctl endpoint status with table output gives us a complete picture in one command.
-
-Endpoint, member ID, version, database size, who is the leader — and in the full output, the Raft term and Raft index.
-
-The term starts at 1 and increments with every leader election. A rising term in production means instability. The index is the Raft log length — how many operations have committed. A large divergence between nodes means one is lagging.
-
-[Run: etcdctl endpoint status --write-out=table]
-
-Notice the DB SIZE column — about 20KB for a fresh cluster. We're about to watch that number grow in a way that surprises almost everyone.""")
+Now let's see how this connects to the revision model.""")
 
 # ═══════════════════════════════════════════════════════
 #  SECTION 2 — Revisions and Compaction
@@ -966,6 +980,55 @@ The "FAIL: Slowest request took 1.23s" output is what you see on a cluster with 
 Two habits: check perf as a smoke test after any change, and `time etcdctl put /test probe` as a quick fsync proxy on any live cluster. Under 10ms means disk is healthy. Over 100ms means the leader is at risk.
 
 EBS gp2 is the most common production trap: performs fine until burst credits drain, then fsync spikes, the leader gets deposed, debugging takes hours.""")
+
+# Auth and RBAC
+s = std_slide("Auth and RBAC: the hidden latency tax", section_num=3)
+add_multiline(s, em(0.8), em(1.6), em(5.8), em(5.0), [
+    ("How it works:", ORANGE, True),
+    ("", WHITE, False),
+    ("▸ Users, roles, permissions per key prefix", LIGHT_GRAY, False),
+    ("▸ Auth methods: password or TLS client cert", LIGHT_GRAY, False),
+    ("▸ Token types:", LIGHT_GRAY, False),
+    ("  simple  — server-side, validated per TTL", LIGHT_GRAY, False),
+    ("  jwt     — stateless, validated locally", GREEN, False),
+    ("", WHITE, False),
+    ("$ etcdctl auth enable", GREEN, False),
+    ("$ etcdctl user add alice", GREEN, False),
+    ("$ etcdctl role grant-permission r \\", GREEN, False),
+    ("    readwrite /app/ --prefix", GREEN, False),
+    ("$ etcdctl user grant-role alice r", GREEN, False),
+], size=15, line_spacing=1.25, font_name="Cascadia Code")
+add_multiline(s, em(7.0), em(1.6), em(5.8), em(3.2), [
+    ("Performance impact:", ORANGE, True),
+    ("", WHITE, False),
+    ("▸ bcrypt is slow by design: ~100 ms per", LIGHT_GRAY, False),
+    ("  password hash on token renewal", LIGHT_GRAY, False),
+    ("▸ simple tokens: re-auth hits etcd on every", LIGHT_GRAY, False),
+    ("  TTL expiry — bottleneck under load", RED, False),
+    ("▸ jwt tokens: no etcd lookup on renewal", GREEN, False),
+    ("  → always prefer jwt in production", GREEN, False),
+], size=15, line_spacing=1.25)
+_ab = s.shapes.add_shape(MSO_SHAPE.RECTANGLE, em(7.0), em(4.9), em(5.8), em(1.8))
+_ab.fill.solid()
+_ab.fill.fore_color.rgb = RGBColor(0x1A, 0x0A, 0x00)
+_ab.line.fill.solid()
+_ab.line.fill.fore_color.rgb = ORANGE
+_ab.line.width = Pt(1.5)
+add_multiline(s, em(7.2), em(5.0), em(5.4), em(1.6), [
+    ("Kubernetes does not enable etcd auth.", ORANGE, True),
+    ("kube-apiserver is the auth boundary —", LIGHT_GRAY, False),
+    ("it connects via TLS client cert, not password.", LIGHT_GRAY, False),
+    ("Enabling auth adds latency for no gain.", GRAY, False),
+], size=14, line_spacing=1.25)
+add_notes(s, """etcd has its own built-in RBAC system, completely separate from Kubernetes RBAC.
+
+Two auth methods: password-based (bcrypt) or TLS client certificate. Certificate auth has no per-request cost beyond the TLS handshake. Password auth hits bcrypt on every token renewal — bcrypt is intentionally slow to resist brute force, ~100ms per hash. Under any meaningful request churn, this becomes a bottleneck.
+
+Two token types matter enormously. simple tokens are validated server-side on each TTL expiry — every renewal is an etcd read, and if the TTL is short, renewals pile up. jwt tokens are stateless: the server signs a JWT at login and clients validate it locally, with no etcd lookup on each request. For any production workload, use jwt.
+
+The key insight for this audience: Kubernetes does not enable etcd auth. The kube-apiserver authenticates users via its own auth stack (OIDC, client certs, service account tokens) and connects to etcd using a TLS client certificate as a privileged client. etcd trusts that certificate unconditionally. If you enable etcd auth on a Kubernetes cluster, every kube-apiserver request to etcd adds auth overhead — and you get no security improvement, because the apiserver already has unrestricted access.
+
+Where etcd auth is actually useful: shared etcd clusters serving multiple applications, where you want to isolate which app can write to which key prefix.""")
 
 # ═══════════════════════════════════════════════════════
 #  SECTION 4 — Leader election and quorum
