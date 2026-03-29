@@ -157,6 +157,22 @@ def add_demo_banner(slide):
     p.font.name = "Segoe UI"
     p.alignment = PP_ALIGN.CENTER
 
+def add_k8s_banner(slide):
+    shape = slide.shapes.add_shape(MSO_SHAPE.ROUNDED_RECTANGLE, Inches(9.5), Inches(0.4), Inches(3.2), Inches(0.55))
+    shape.fill.solid()
+    shape.fill.fore_color.rgb = RGBColor(0x32, 0x6C, 0xE5)  # Kubernetes blue
+    shape.line.fill.background()
+    tf = shape.text_frame
+    tf.margin_left = Pt(8)
+    tf.margin_top = Pt(4)
+    p = tf.paragraphs[0]
+    p.text = "☸  KUBERNETES"
+    p.font.size = Pt(20)
+    p.font.color.rgb = WHITE
+    p.font.bold = True
+    p.font.name = "Segoe UI"
+    p.alignment = PP_ALIGN.CENTER
+
 def add_section_number(slide, number):
     add_text(slide, Inches(0.8), Inches(0.35), Inches(1), Inches(0.6),
              f"{number:02d}", size=14, color=ORANGE, bold=True)
@@ -196,7 +212,7 @@ def _dline(slide, x1, y1, x2, y2, color=GRAY):
     conn.line.width = Pt(1.5)
     return conn
 
-def std_slide(title_text, section_num=None, is_demo=False):
+def std_slide(title_text, section_num=None, is_demo=False, is_k8s=False):
     slide = prs.slides.add_slide(prs.slide_layouts[6])  # blank
     set_bg(slide, BG_DARK)
     add_accent_bar(slide, em(0), em(0), em(13.333), em(0.06))
@@ -205,6 +221,8 @@ def std_slide(title_text, section_num=None, is_demo=False):
     add_text(slide, em(0.8), em(0.55), em(11), em(0.8), title_text, size=32, color=WHITE, bold=True)
     if is_demo:
         add_demo_banner(slide)
+    elif is_k8s:
+        add_k8s_banner(slide)
     return slide
 
 def section_slide(section_title, section_num, subtitle=""):
@@ -450,7 +468,51 @@ No TLS for the lab. In production you'd use mutual TLS for both peer and client 
 [Run: export ETCDCTL_ENDPOINTS]
 [Run: etcdctl endpoint health]
 
-Three healthy. Let's explore.""")
+Three healthy. That was easy — plain HTTP, no auth. In production Kubernetes, it's a different story.""")
+
+# Connecting to etcd in Kubernetes (contrast with lab)
+s = std_slide("Connecting to etcd in Kubernetes", section_num=0, is_k8s=True)
+add_multiline(s, em(0.8), em(1.6), em(5.8), em(5.0), [
+    ("Our lab: plain HTTP, no auth", GREEN, True),
+    ("Production K8s: mTLS, distroless image", RED, True),
+    ("", WHITE, False),
+    ("Static pod in kube-system", ORANGE, True),
+    ("Managed by kubelet, not the scheduler", LIGHT_GRAY, False),
+    ("The image is distroless — no shell", LIGHT_GRAY, False),
+    ("", WHITE, False),
+    ("Cert paths (kubeadm):", ORANGE, True),
+    ("/etc/kubernetes/pki/etcd/ca.crt", GREEN, False),
+    ("/etc/kubernetes/pki/etcd/healthcheck-client.crt", GREEN, False),
+    ("/etc/kubernetes/pki/etcd/healthcheck-client.key", GREEN, False),
+    ("", WHITE, False),
+    ("Managed K8s (GKE, EKS, AKS):", GRAY, False),
+    ("No direct access — control plane is opaque", GRAY, False),
+], size=15, line_spacing=1.2)
+add_code_block(s, em(7.0), em(1.6), em(6.0), em(5.0),
+"""# Option A: kubectl exec (no shell needed)
+$ kubectl -n kube-system exec \\
+    etcd-<control-plane-node> -- \\
+    etcdctl \\
+    --cacert=/etc/kubernetes/pki/etcd/ca.crt \\
+    --cert=/etc/kubernetes/pki/etcd/healthcheck-client.crt \\
+    --key=/etc/kubernetes/pki/etcd/healthcheck-client.key \\
+    endpoint health
+
+# Option B: SSH to the control-plane node
+$ export ETCDCTL_CACERT=/etc/kubernetes/pki/etcd/ca.crt
+$ export ETCDCTL_CERT=/etc/kubernetes/pki/etcd/healthcheck-client.crt
+$ export ETCDCTL_KEY=/etc/kubernetes/pki/etcd/healthcheck-client.key
+$ export ETCDCTL_ENDPOINTS=https://127.0.0.1:2379
+$ etcdctl endpoint health""", size=12)
+add_notes(s, """Quick contrast. We just connected with plain HTTP. In production Kubernetes, etcd is locked down with mTLS.
+
+The image is distroless: no sh, no bash. kubectl exec -- sh returns "executable not found." Pass etcdctl directly.
+
+Two options: kubectl exec with cert flags, or SSH to the control-plane node. Use healthcheck-client.crt — kubeadm generates it specifically for operator access.
+
+For managed clusters (GKE, EKS, AKS): you don't have direct access. The control plane is opaque.
+
+Back to our lab — let's explore what we've got.""")
 
 # Demo: Getting to know our cluster
 s = std_slide("Getting to know our cluster", section_num=0, is_demo=True)
@@ -486,7 +548,187 @@ Now launch the write loop in the background. We're going to write the same key 5
 [Run: VALUE=$(head -c 256 /dev/urandom | base64)]
 [Run: for i in $(seq 1 5000); do etcdctl put /demo/key "${VALUE}-${i}"; done &]
 
-Let it run. Now let's open up the architecture.""")
+Let it run. While it runs, let me show you the four primitives you'll use throughout the talk.""")
+
+# Basic etcd commands
+s = std_slide("The basics: put, get, watch", section_num=0, is_demo=True)
+add_code_block(s, em(0.8), em(1.6), em(5.8), em(5.2),
+"""# PUT — write a key
+$ etcdctl put /app/config '{"port":8080}'
+OK
+
+# GET — read it back
+$ etcdctl get /app/config
+/app/config
+{"port":8080}
+
+# GET with prefix — list a subtree
+$ etcdctl get /app/ --prefix --keys-only
+/app/config
+
+# DELETE
+$ etcdctl del /app/config""", size=13)
+add_code_block(s, em(7.0), em(1.6), em(5.9), em(5.2),
+"""# WATCH — push notifications
+# Terminal 1:
+$ etcdctl watch /app/ --prefix
+# ... blocks, waiting for events ...
+
+# Terminal 2:
+$ etcdctl put /app/config '{"port":9090}'
+
+# → Terminal 1 instantly shows:
+#   PUT  /app/config  {"port":9090}
+
+# No polling. etcd pushes every change
+# to all subscribers in real time.""", size=13)
+add_notes(s, """Let's get our hands dirty. Three operations that make etcd more than a key-value store.
+
+[Run: etcdctl put /app/config '{"port":8080}']
+[Run: etcdctl get /app/config]
+
+Put and get — familiar. But prefix queries are the key: one GET /app/ --prefix returns everything under a path. This is how Kubernetes organizes its entire state tree.
+
+[Open a second terminal]
+[Terminal 1: etcdctl watch /app/ --prefix]
+[Terminal 2: etcdctl put /app/config '{"port":9090}']
+
+Watch — the event appears instantly. No polling. That's how etcd works as a key-value store. But what does this look like in Kubernetes?""")
+
+# Kubernetes keys — what's actually stored
+s = std_slide("Exploring /registry/", section_num=0, is_k8s=True)
+add_code_block(s, em(0.8), em(1.6), em(11.5), em(4.5),
+"""# All Kubernetes keys
+$ etcdctl get /registry/ --prefix --keys-only | head -20
+
+/registry/apiregistration.k8s.io/apiservices/v1.apps
+/registry/configmaps/default/kube-root-ca.crt
+/registry/deployments/kube-system/coredns
+/registry/namespaces/default
+/registry/pods/kube-system/etcd-control-plane
+/registry/secrets/default/default-token-xxxxx
+...
+
+# Every K8s object → a key in etcd
+# The value is a serialized protobuf""", size=13)
+add_notes(s, """Everything in Kubernetes is a key in etcd under /registry/.
+
+The path encodes the complete object identity: resource type, namespace, name. /registry/deployments/kube-system/coredns is the CoreDNS Deployment. /registry/secrets is where Secrets land — which is why etcd encryption at rest matters.
+
+No magic. No separate database. Every kubectl get reads from one of these paths. Every kubectl apply writes to one.
+
+The same put, get, and prefix queries you just ran — that's exactly what kube-apiserver does under the hood. Now — how do Kubernetes controllers react to changes? They use Watch.""")
+
+# Watch: K8s application
+s = std_slide("Watch: the controller engine", section_num=0, is_k8s=True)
+add_multiline(s, em(0.8), em(1.6), em(5), em(2), [
+    ("No polling!", ORANGE, True),
+    ("Controllers receive push events", LIGHT_GRAY, False),
+    ("via gRPC stream", LIGHT_GRAY, False),
+], size=18, line_spacing=1.4)
+add_code_block(s, em(0.8), em(3.5), em(11.5), em(2.6),
+"""# Terminal 1: watch
+$ etcdctl watch /registry/pods --prefix
+
+# Terminal 2: create a pod
+$ kubectl run nginx --image=nginx
+
+# → The watch shows the PUT event in real time
+# This is exactly what kubelet does""", size=13)
+add_multiline(s, em(0.8), em(6.15), em(11.5), em(0.8), [
+    ("ErrCompacted:", YELLOW, True),
+    ("If a watcher lags behind the compaction point, etcd closes the stream.", LIGHT_GRAY, False),
+    ("The controller must re-list all keys and resume from the current revision.", LIGHT_GRAY, False),
+], size=13, line_spacing=1.15)
+add_notes(s, """Every Kubernetes controller is an infinite loop that watches etcd and reconciles state. The scheduler watches /registry/pods for unscheduled pods. kubelet watches pods assigned to its node. They don't poll — they watch.
+
+This is the same watch primitive you just used. The difference: Kubernetes controllers watch /registry/ prefixes, and they rely on revision history to catch up after restarts.
+
+If a controller lags behind the compaction point, etcd closes the stream with ErrCompacted. The controller must re-list and resume. We'll understand why when we cover compaction.
+
+Watch is the first coordination primitive. The second one is leases.""")
+
+# Lease: the etcd primitive
+s = std_slide("Leases: TTL-based key expiration", section_num=0, is_demo=True)
+add_multiline(s, em(0.8), em(1.6), em(5.8), em(5.0), [
+    ("What is a Lease?", ORANGE, True),
+    ("A TTL handle that you attach keys to.", LIGHT_GRAY, False),
+    ("When the lease expires → keys are deleted automatically.", LIGHT_GRAY, False),
+    ("", WHITE, False),
+    ("The lifecycle:", ORANGE, True),
+    ("1.  Grant a lease with a TTL", LIGHT_GRAY, False),
+    ("2.  Attach keys to it (put --lease=...)", LIGHT_GRAY, False),
+    ("3.  Renew periodically to keep it alive", LIGHT_GRAY, False),
+    ("4.  Stop renewing → lease expires → keys vanish", RED, False),
+    ("", WHITE, False),
+    ("Use cases:", ORANGE, True),
+    ("▸ Distributed locks", LIGHT_GRAY, False),
+    ("▸ Leader election", LIGHT_GRAY, False),
+    ("▸ Service registration / discovery", LIGHT_GRAY, False),
+], size=17, line_spacing=1.15)
+add_code_block(s, em(7.0), em(1.6), em(5.9), em(3.5),
+"""# Grant a 10-second lease
+$ etcdctl lease grant 10
+lease 694d8257013fff05 granted with TTL(10s)
+
+# Attach a key to the lease
+$ etcdctl put /service/web1 "alive" \\
+    --lease=694d8257013fff05
+
+# Renew it (or let it expire)
+$ etcdctl lease keep-alive 694d8257013fff05
+
+# After TTL expires: key is gone
+$ etcdctl get /service/web1
+# (empty)""", size=12)
+add_multiline(s, em(7.0), em(5.3), em(5.9), em(1.2), [
+    ("Key insight:", ORANGE, True),
+    ("Every renewal is an etcd write.", YELLOW, False),
+    ("It goes through Raft. It fsyncs to WAL.", GRAY, False),
+], size=15, line_spacing=1.2)
+add_notes(s, """The second coordination primitive: Leases.
+
+[Run: etcdctl lease grant 10]
+[Run: etcdctl put /service/web1 "alive" --lease=...]
+[Wait 10 seconds, then: etcdctl get /service/web1 — empty]
+
+A Lease is a TTL handle. Attach keys, renew periodically. Stop renewing — process crashes, network partition, slow disk — the keys vanish automatically.
+
+No ZooKeeper, no Redis, no custom protocol. The etcd client library wraps this into a few lines of Go.
+
+The operational insight: every renewal is an etcd write. Raft, fsync, the whole path. If your disk is slow, renewals are slow. Keep that in mind — we'll see the consequences next.""")
+
+# Lease: the Kubernetes synthesis
+s = std_slide("Lease in Kubernetes: leader election", section_num=0, is_k8s=True)
+add_multiline(s, em(0.8), em(1.6), em(5.8), em(3.5), [
+    ("How do Kubernetes leaders work?", WHITE, True),
+    ("", WHITE, False),
+    ("kube-scheduler and controller-manager use etcd leases", LIGHT_GRAY, False),
+    ("to elect a single active leader at a time.", LIGHT_GRAY, False),
+    ("", WHITE, False),
+    ("▸ Lease = TTL-based lock", ORANGE, False),
+    ("▸ If the leader doesn't renew → lease expires → new leader", LIGHT_GRAY, False),
+    ("▸ Namespace: kube-system / Object: Lease", LIGHT_GRAY, False),
+], size=18, line_spacing=1.3)
+# Callout: the lease-fsync connection
+_lb = s.shapes.add_shape(MSO_SHAPE.RECTANGLE, em(0.8), em(5.3), em(11.5), em(1.4))
+_lb.fill.solid()
+_lb.fill.fore_color.rgb = RGBColor(0x2A, 0x0A, 0x00)
+_lb.line.fill.solid()
+_lb.line.fill.fore_color.rgb = RED
+_lb.line.width = Pt(2)
+add_multiline(s, em(1.0), em(5.4), em(11.1), em(1.2), [
+    ("Slow disk → lease renewal delayed → scheduler loses leadership", YELLOW, True),
+    ("→ spurious control plane re-election — caused by a disk, not a bug", YELLOW, False),
+    ("etcd performance affects every layer above it.", WHITE, True),
+], size=16, line_spacing=1.25)
+add_notes(s, """Same primitive, applied to Kubernetes. kube-scheduler and kube-controller-manager use etcd leases for leader election. The active replica renews every 2 seconds. If it can't renew within 10 seconds, it releases leadership.
+
+That renewal is an etcd write — Raft, fsync, the whole path. Slow disk means slow renewals. Slow enough, and the scheduler loses its lease even though it's perfectly healthy.
+
+This is the thread that will run through the entire talk: etcd performance affects every layer above it. Disk latency, write amplification, compaction — they all connect here.
+
+We'll keep coming back to this. Now let's understand the architecture.""")
 
 # ═══════════════════════════════════════════════════════
 #  SECTION 1 — The right mental model
@@ -778,7 +1020,7 @@ Writing the same key three times doesn't overwrite the previous values. It creat
 
 But the operational implication is direct: those writes accumulate. The database grows with every write, forever, until you compact it.
 
-In Kubernetes that means hundreds of controllers writing status updates, annotation changes, resource version bumps — all creating revision entries that pile up in BoltDB. Let me make that visceral.""")
+In Kubernetes that means hundreds of controllers writing status updates, annotation changes, resource version bumps — every one of those /registry/ keys you saw earlier, updated constantly. All creating revision entries that pile up in BoltDB. Let's see what that did to our lab cluster.""")
 
 # Demo: DB growth
 s = std_slide("Watch the DB grow", section_num=2, is_demo=True)
@@ -906,7 +1148,30 @@ Three megabytes down to 20 kilobytes, and writes are back.
 
 For production: --auto-compaction-mode=periodic --auto-compaction-retention=5m handles compaction automatically. Then schedule periodic defrag — weekly is usually enough — and monitor the gap between dbSize and dbSizeInUse in endpoint status.
 
-We fixed the symptom. But why did the database grow so fast in the first place? The answer is in how etcd writes to disk — and that's where performance engineering starts.""")
+We fixed the symptom. But who handles this in production?""")
+
+# How K8s handles compaction and defrag (immediate payoff)
+s = std_slide("Compaction and defrag in K8s", section_num=2, is_k8s=True)
+add_multiline(s, em(0.8), em(1.6), em(11.5), em(5.0), [
+    ("Compaction: automatic  ✓", GREEN, True),
+    ("kube-apiserver calls compact() every 5 min", LIGHT_GRAY, False),
+    ("Flag: --etcd-compaction-interval", GREEN, False),
+    ("", WHITE, False),
+    ("Defragmentation: NOT automatic  ✕", RED, True),
+    ("Nobody does it for you — not even managed K8s (verify!)", LIGHT_GRAY, False),
+    ("Automate it: github.com/ahrtr/etcd-defrag", ORANGE, False),
+    ("", WHITE, False),
+    ("Safe defrag order: followers first, leader last", YELLOW, False),
+], size=18, line_spacing=1.25)
+add_notes(s, """Immediate Kubernetes payoff for what we just learned.
+
+Compaction: kube-apiserver handles it. --etcd-compaction-interval defaults to 5 minutes. You don't need to configure etcd-side auto-compaction separately.
+
+Defragmentation: your responsibility. No managed provider guarantees it — check your SLA. The etcd-defrag project by ahrtr adds pre-flight health checks.
+
+Safe order: followers first, leader last. Defragging the leader may trigger a re-election if it exceeds the election timeout.
+
+Now — why did the database grow so fast in the first place? The answer is in how etcd writes to disk.""")
 
 # ═══════════════════════════════════════════════════════
 #  SECTION 3 — Write Amplification
@@ -1020,7 +1285,9 @@ The "FAIL: Slowest request took 1.23s" output is what you see on a cluster with 
 
 Two habits: check perf as a smoke test after any change, and `time etcdctl put /test probe` as a quick fsync proxy on any live cluster. Under 10ms means disk is healthy. Over 100ms means the leader is at risk.
 
-EBS gp2 is the most common production trap: performs fine until burst credits drain, then fsync spikes, the leader gets deposed, debugging takes hours.""")
+EBS gp2 is the most common production trap: performs fine until burst credits drain, then fsync spikes, the leader gets deposed, debugging takes hours.
+
+Disk isn't the only hidden performance tax. There's another one that catches people by surprise.""")
 
 # Auth and RBAC
 s = std_slide("Auth and RBAC: the hidden latency tax", section_num=3)
@@ -1054,7 +1321,9 @@ The performance impact is what matters here. Password auth uses bcrypt — inten
 
 Kubernetes does not enable etcd auth. The kube-apiserver authenticates users via its own auth stack and connects to etcd using a TLS client certificate as a privileged client. Enabling etcd auth on a Kubernetes cluster adds overhead to every request with no security improvement.
 
-Where etcd auth is useful: shared etcd clusters serving multiple applications, where you need to isolate which app can write to which key prefix. In that case, use jwt tokens and certificate-based auth.""")
+Where etcd auth is useful: shared etcd clusters serving multiple applications, where you need to isolate which app can write to which key prefix. In that case, use jwt tokens and certificate-based auth.
+
+We've seen how disk latency threatens the leader. Now — what happens when the leader actually goes down?""")
 
 # ═══════════════════════════════════════════════════════
 #  SECTION 4 — Leader election and quorum
@@ -1195,73 +1464,65 @@ This is why odd-number clusters matter: in a 4-node cluster, a 2-vs-2 split mean
 Let's now see node failures in action on our lab cluster.""")
 
 # Demo: kill a node
-s = std_slide("Losing a node", section_num=4, is_demo=True)
-add_code_block(s, em(0.8), em(1.6), em(11.5), em(4.5),
-"""# Initial state: 3 healthy nodes
-$ etcdctl endpoint health
-http://localhost:2379 is healthy
-http://localhost:2381 is healthy
-http://localhost:2383 is healthy
-
-# Kill the leader!
-$ docker stop etcd1
-
-# Observe:
-# 1. Election timeout fires (~1s)
-# 2. New leader elected
-# 3. Writes continue working
+s = std_slide("Losing nodes: one, then two", section_num=4, is_demo=True)
+add_code_block(s, em(0.8), em(1.6), em(5.5), em(5.2),
+"""# Phase 1: lose one node
+$ etcdctl endpoint health    # 3 healthy
+$ docker stop etcd1          # kill the leader
 
 $ etcdctl endpoint status --write-out=table
 # → New leader, raft term incremented
-# → etcd_server_leader_changes_seen_total + 1""", size=13)
-add_notes(s, """Let's kill the leader and watch the cluster recover.
+$ etcdctl put /test "still working"
+# OK — quorum is 2/3, writes work ✓
+
+# Phase 2: lose a second node
+$ docker stop etcd2
+
+$ etcdctl put /test "hello"
+# Error: request timed out
+
+# Restore
+$ docker start etcd1 etcd2""", size=12)
+add_multiline(s, em(6.7), em(1.6), em(6.0), em(2.8), [
+    ("1 node down (2/3 alive):", GREEN, True),
+    ("▸ Election in ~1s, writes resume", LIGHT_GRAY, False),
+    ("▸ Clients see a brief blip (~500ms)", GRAY, False),
+    ("", WHITE, False),
+    ("2 nodes down (1/3 alive):", RED, True),
+    ("▸ No quorum → no writes, no linearizable reads", LIGHT_GRAY, False),
+    ("▸ Cluster is alive but frozen", LIGHT_GRAY, False),
+    ("▸ All watchers stop receiving events", LIGHT_GRAY, False),
+], size=16, line_spacing=1.25)
+add_multiline(s, em(6.7), em(4.8), em(6.0), em(2.0), [
+    ("Serializable reads still work", YELLOW, True),
+    ("(local state, possibly stale)", GRAY, False),
+    ("Kubernetes always uses linearizable.", GRAY, False),
+], size=15, line_spacing=1.2)
+add_notes(s, """Two phases, one demo.
+
+Phase 1: kill the leader.
 
 [Run: etcdctl endpoint health — confirm all 3 healthy]
 [Run: docker stop etcd1]
-[Run: etcdctl endpoint status --write-out=table, repeat]
+[Run: etcdctl endpoint status --write-out=table]
 
-Within about one second — the election timeout — one of the remaining nodes calls an election, gets a vote from the other, and becomes the new leader. The Raft term increments by 1.
+Within about one second, one of the remaining nodes calls an election, gets a vote from the other, and becomes the new leader. The Raft term increments by 1.
 
 [Run: etcdctl put /test "still working"]
 
-Writes work. Two out of three nodes is enough for quorum. Clients see a brief blip during the election — typically 500ms — then everything resumes normally.
+Writes work. Two out of three nodes is enough for quorum. This is Raft working exactly as designed.
 
-This is Raft working exactly as designed. Now let's cross the quorum threshold.""")
-
-# Demo: lose quorum
-s = std_slide("Losing quorum", section_num=4, is_demo=True)
-add_code_block(s, em(0.8), em(1.6), em(11.5), em(2.5),
-"""# Kill 2 out of 3 nodes
-$ docker stop etcd1 etcd2
-
-# Attempt a write
-$ etcdctl put /test "hello"
-# Error: etcdserver: request timed out
-
-# The cluster is ALIVE but read-only
-
-# Restore before the next demo
-$ docker start etcd1 etcd2""", size=13)
-add_multiline(s, em(0.8), em(4.5), em(11), em(2.5), [
-    ("Without quorum:", RED, True),
-    ("▸ Linearizable reads fail", LIGHT_GRAY, False),
-    ("▸ Writes are impossible", LIGHT_GRAY, False),
-    ("▸ Every client depending on etcd gets errors", LIGHT_GRAY, False),
-    ("▸ All watchers stop receiving events", LIGHT_GRAY, False),
-], size=18, line_spacing=1.2)
-add_notes(s, """etcd1 is still down. Let's also kill etcd2.
+Phase 2: cross the quorum threshold.
 
 [Run: docker stop etcd2]
 
 One surviving node. No quorum.
 
-[Run: etcdctl put /test "hello"]
+[Run: etcdctl put /test "hello" — timeout]
 
-Request timed out. The cluster refuses to commit writes.
+The surviving node is running but cannot reach a majority, so it refuses to commit. It doesn't know if the other two crashed or if it's partitioned. By refusing writes, it prevents diverging state. Correct behavior, not a bug.
 
-The surviving node is running — the process is alive. But it cannot reach a majority, so it refuses to commit anything. It doesn't know if the other two crashed, or if it's the one that's network-partitioned. By refusing writes, it prevents diverging state. This is correct behavior, not a bug.
-
-One important nuance: there are two read modes. Linearizable reads — the default — route through the leader and guarantee the latest value. They fail without quorum. Serializable reads answer directly from local state, so they still work on the surviving node, but the data might be stale. Kubernetes always uses linearizable.
+One nuance: linearizable reads (the default) also fail — they route through the leader. Serializable reads answer from local state, so they still work but may be stale. Kubernetes always uses linearizable.
 
 [Run: docker start etcd1 etcd2]
 
@@ -1325,10 +1586,10 @@ One expansion note: when adding new nodes — going from 3 to 5, for example —
 # ═══════════════════════════════════════════════════════
 #  SECTION 5 — Operations
 # ═══════════════════════════════════════════════════════
-s = section_slide("Operations", 5, "Backup, upgrades, monitoring")
-add_notes(s, """Section 5: Operations.
+s = section_slide("Running etcd in Production", 5, "Backup, tuning, monitoring")
+add_notes(s, """Section 5: Running etcd in production.
 
-Everything you need to keep etcd running in production: backups, upgrades, metrics, and emergency procedures. The question is not whether you'll ever need to restore etcd — it's whether you'll have a valid, tested snapshot when that moment comes.""")
+Everything you need to keep etcd healthy: backups, tuning, upgrades, metrics, and emergency procedures. The question is not whether you'll ever need to restore etcd — it's whether you'll have a valid, tested snapshot when that moment comes.""")
 
 # Snapshot save/restore + automation
 s = std_slide("Snapshot: backup and restore", section_num=5, is_demo=True)
@@ -1463,20 +1724,78 @@ Each step narrows the problem space. Usually you find it at step 2 or 3.
 
 If you're on kube-prometheus-stack, etcd alert rules are included — just make sure the etcd endpoints are scraped.""")
 
+# Tuning etcd for slow disks and networks
+s = std_slide("Tuning etcd for slow disks and networks", section_num=5)
+add_multiline(s, em(0.8), em(1.6), em(5.8), em(5.2), [
+    ("Slow disk?", ORANGE, True),
+    ("", WHITE, False),
+    ("--heartbeat-interval", GREEN, False),
+    ("  Default: 100ms. Increase to 250-500ms", LIGHT_GRAY, False),
+    ("  if p99 WAL fsync > 10ms", GRAY, False),
+    ("", WHITE, False),
+    ("--election-timeout", GREEN, False),
+    ("  Default: 1000ms. Set to 5-10× heartbeat", LIGHT_GRAY, False),
+    ("  Rule: election-timeout > round-trip + fsync", GRAY, False),
+    ("", WHITE, False),
+    ("--snapshot-count", GREEN, False),
+    ("  Default: 10,000. Lower = more frequent snapshots", LIGHT_GRAY, False),
+    ("  = faster catch-up, but more disk I/O", GRAY, False),
+    ("", WHITE, False),
+    ("--quota-backend-bytes", GREEN, False),
+    ("  Default: 2 GB. Max recommended: 8 GB", LIGHT_GRAY, False),
+    ("  Larger = more memory needed for mmap", GRAY, False),
+], size=15, line_spacing=1.1)
+add_multiline(s, em(7.0), em(1.6), em(5.8), em(5.2), [
+    ("Slow / unreliable network?", ORANGE, True),
+    ("", WHITE, False),
+    ("Same heartbeat + election tuning applies:", LIGHT_GRAY, False),
+    ("high RTT between peers ≈ slow disk from", LIGHT_GRAY, False),
+    ("Raft's perspective", GRAY, False),
+    ("", WHITE, False),
+    ("--max-request-bytes", GREEN, False),
+    ("  Default: 1.5 MB. Cap per-request size", LIGHT_GRAY, False),
+    ("  to avoid large values blocking replication", GRAY, False),
+    ("", WHITE, False),
+    ("Golden rule:", YELLOW, True),
+    ("Measure first, tune second.", YELLOW, False),
+    ("", WHITE, False),
+    ("1. Check p99 WAL fsync (disk)", LIGHT_GRAY, False),
+    ("2. Check peer round-trip time (network)", LIGHT_GRAY, False),
+    ("3. Set heartbeat > worst-case latency", LIGHT_GRAY, False),
+    ("4. Set election-timeout = 10× heartbeat", LIGHT_GRAY, False),
+], size=15, line_spacing=1.1)
+add_notes(s, """The default tuning works for local NVMe and low-latency networks. When it doesn't, these are the knobs.
+
+Heartbeat interval: how often the leader pings followers. Default 100ms. If your WAL fsync p99 is 15ms and peer RTT is 5ms, the leader spends 20ms per heartbeat just on I/O. At 100ms interval, that's 20% of the budget. Increase to 250-500ms to give the leader breathing room.
+
+Election timeout: how long a follower waits before calling an election. Must be greater than heartbeat interval + worst-case round-trip + worst-case fsync. Default 1000ms. The etcd documentation recommends 10× the heartbeat. On slow networks (cross-region), 2500-5000ms is common.
+
+The danger of tuning too aggressively: large election timeouts mean slower failure detection. A crashed leader won't be replaced for 5 seconds instead of 1. This is a trade-off, not a free improvement.
+
+Snapshot count: how many Raft log entries to accumulate before triggering a snapshot. Lower means more frequent snapshots = faster catch-up for lagging nodes, but more disk I/O during the snapshot. On fast disks, default is fine. On slow disks, consider increasing to reduce I/O pressure.
+
+Quota backend bytes: the hard limit. 2 GB default. Can increase to 8 GB but etcd needs enough memory to mmap the entire DB file. Going beyond 8 GB is unsupported and risks OOM.
+
+Network: high peer RTT has the same effect as slow disk from Raft's perspective — the leader can't get acknowledgments fast enough. Same heartbeat/election tuning applies. Also cap max-request-bytes to prevent large values from blocking replication.
+
+Golden rule: measure first (p99 WAL fsync, peer RTT), then tune. Never tune blind.""")
+
 # ═══════════════════════════════════════════════════════
 #  SLIDE — Advanced troubleshooting tips
 # ═══════════════════════════════════════════════════════
 s = std_slide("Useful commands — take this home", section_num=5)
 add_code_block(s, em(0.8), em(1.55), em(11.5), em(3.2),
-"""# Which prefix is eating the most space?
-$ etcdctl get "" --prefix --keys-only \\
-    | sed 's|/[^/]*$||' | sort | uniq -c | sort -rn | head -20
+"""# Full cluster health in one shot
+$ etcdctl endpoint status --write-out=table
+# DB SIZE, IS LEADER, RAFT TERM, RAFT INDEX
+# Large index divergence → a node is lagging
 
 # Are all nodes consistent? (run after a partition)
 $ etcdctl endpoint hashkv --write-out=table
+# Differing hashes → a node has diverged
 
-# Instant disk health probe on any live cluster
-$ time etcdctl put /probe x   # should complete in < 10ms""", size=13)
+# Instant disk health probe (run from anywhere)
+$ time etcdctl put /probe x   # < 10ms = healthy""", size=13)
 add_multiline(s, em(0.8), em(5.0), em(11.5), em(1.9), [
     ("Projects:", ORANGE, True),
     ("github.com/ahrtr/etcd-defrag  ·  safe defrag with pre-flight health checks", LIGHT_GRAY, False),
@@ -1485,238 +1804,36 @@ add_multiline(s, em(0.8), em(5.0), em(11.5), em(1.9), [
     ("Docs:", ORANGE, True),
     ("etcd.io/docs/v3.6/op-guide/maintenance  ·  etcd.io/docs/v3.6/op-guide/recovery", LIGHT_GRAY, False),
 ], size=14, line_spacing=1.3)
-add_notes(s, """This is the slide to photograph — three commands that are genuinely hard to find in the docs.
+add_notes(s, """This is the slide to photograph — three commands you should run regularly.
 
-The prefix space analysis: when etcd is growing unexpectedly, this tells you which key prefix is responsible in about two seconds. In Kubernetes it usually surfaces a noisy CRD or a controller not cleaning up.
+endpoint status: the single most informative command. DB size tells you if compaction is working. IS LEADER tells you who's leading. RAFT INDEX tells you if all nodes are in sync — a large divergence means a node is lagging and may need attention. RAFT TERM tells you how many elections have happened — a rising term in production means instability.
 
-hashkv: post-incident consistency check. After any network partition, run this to confirm all nodes agree on data. Differing hashes mean one node needs resyncing.
+hashkv: post-incident consistency check. After any network partition, run this to confirm all nodes agree on data. Differing hashes mean one node has diverged and needs resyncing.
 
-The time probe: zero-dependency disk health check you can run from your laptop against any live cluster right now.
+The time probe: zero-dependency disk health check you can run from your laptop against any live cluster right now. Under 10ms means the disk is healthy. Over 100ms means the leader is at risk.
 
 etcd-defrag adds pre-flight checks before defrag runs — cluster health, quorum, minimum free space. Much safer than calling etcdctl defrag directly in automation.
 
 etcdhelper decodes the protobuf values Kubernetes stores in etcd — useful when you need to inspect what's actually in there.""")
 
-# ═══════════════════════════════════════════════════════
-#  SECTION 7 — How Kubernetes uses etcd
-# ═══════════════════════════════════════════════════════
-s = section_slide("How Kubernetes uses etcd", 6, "Case study: the world's most successful etcd user")
-add_notes(s, """You now have the complete etcd toolkit — architecture, failure modes, recovery, monitoring. Let's apply all of it to the system that brought most of you here: Kubernetes.
 
-This is the case study. Everything we've covered — we're now going to see it in the wild, in the most widely deployed etcd user in the world.
-
-The point isn't just "this is how Kubernetes works." It's the other direction: now that you understand etcd deeply, you can look at Kubernetes and see exactly why it's designed the way it is.
-
-Note: the demos in this section target a Kubernetes cluster with etcd access. A kind single-control-plane cluster works perfectly — just point ETCDCTL_ENDPOINTS at the etcd pod's hostPort.""")
 
 # ═══════════════════════════════════════════════════════
-#  SLIDE — Connecting to etcd in Kubernetes
-# ═══════════════════════════════════════════════════════
-s = std_slide("Connecting to etcd in Kubernetes", section_num=6)
-add_multiline(s, em(0.8), em(1.6), em(5.8), em(5.0), [
-    ("Static pod in kube-system", ORANGE, True),
-    ("Managed directly by kubelet, not the scheduler", LIGHT_GRAY, False),
-    ("Protected by mTLS — no unauthenticated access", LIGHT_GRAY, False),
-    ("", WHITE, False),
-    ("The image is distroless", ORANGE, True),
-    ("No shell. kubectl exec -- sh won't work.", RED, False),
-    ("Pass etcdctl commands directly.", LIGHT_GRAY, False),
-    ("", WHITE, False),
-    ("Cert paths on the control-plane node", ORANGE, True),
-    ("/etc/kubernetes/pki/etcd/ca.crt", GREEN, False),
-    ("/etc/kubernetes/pki/etcd/healthcheck-client.crt", GREEN, False),
-    ("/etc/kubernetes/pki/etcd/healthcheck-client.key", GREEN, False),
-    ("", WHITE, False),
-    ("healthcheck-client is created by kubeadm", GRAY, False),
-    ("specifically for operator access", GRAY, False),
-], size=16, line_spacing=1.2)
-add_code_block(s, em(7.0), em(1.6), em(6.0), em(5.0),
-"""# Option A: kubectl exec (no shell needed)
-$ kubectl -n kube-system exec \\
-    etcd-<control-plane-node> -- \\
-    etcdctl \\
-    --cacert=/etc/kubernetes/pki/etcd/ca.crt \\
-    --cert=/etc/kubernetes/pki/etcd/healthcheck-client.crt \\
-    --key=/etc/kubernetes/pki/etcd/healthcheck-client.key \\
-    endpoint health
-
-# Option B: SSH to the control-plane node
-$ export ETCDCTL_CACERT=/etc/kubernetes/pki/etcd/ca.crt
-$ export ETCDCTL_CERT=/etc/kubernetes/pki/etcd/healthcheck-client.crt
-$ export ETCDCTL_KEY=/etc/kubernetes/pki/etcd/healthcheck-client.key
-$ export ETCDCTL_ENDPOINTS=https://127.0.0.1:2379
-$ etcdctl endpoint health""", size=12)
-add_notes(s, """Before we explore Kubernetes keys and watches, we need to actually get in.
-
-etcd in a kubeadm cluster is a static pod — kubelet reads the manifest from /etc/kubernetes/manifests/etcd.yaml and manages it directly. It won't appear in kubectl get pods without explicitly filtering by -l component=etcd because it's a mirror pod.
-
-Important: modern etcd images are distroless. There is no sh, no bash, no busybox. kubectl exec -- sh will return "executable not found". You have to pass the etcdctl command directly after --.
-
-Two approaches that actually work:
-
-Option A: kubectl exec — pass etcdctl and its flags directly on the command line. The certificates are mounted inside the pod at /etc/kubernetes/pki/etcd/, so you can reference them as absolute paths. Use healthcheck-client.crt — it's the cert kubeadm generates specifically for client access to etcd, and it works from both inside and outside the pod.
-
-Option B: SSH to the control-plane node and run etcdctl from there. Use the healthcheck-client cert — kubeadm generates it specifically for this purpose. It has the right CN to authenticate as a client against etcd's mTLS setup. Point to https://127.0.0.1:2379. Export the four env vars once and all subsequent etcdctl commands pick them up.
-
-For managed clusters (GKE, EKS, AKS): you don't have direct access — the control plane is opaque. This is a self-hosted / kubeadm scenario.""")
-
-# Kubernetes keys
-s = std_slide("Exploring /registry/", section_num=6)
-add_code_block(s, em(0.8), em(1.6), em(11.5), em(4.5),
-"""# All Kubernetes keys
-$ etcdctl get /registry/ --prefix --keys-only | head -20
-
-/registry/apiregistration.k8s.io/apiservices/v1.apps
-/registry/configmaps/default/kube-root-ca.crt
-/registry/deployments/kube-system/coredns
-/registry/namespaces/default
-/registry/pods/kube-system/etcd-control-plane
-/registry/secrets/default/default-token-xxxxx
-...
-
-# Every K8s object → a key in etcd
-# The value is a serialized protobuf""", size=13)
-add_notes(s, """Everything in Kubernetes is a key in etcd under /registry/.
-
-[Run: etcdctl get /registry/ --prefix --keys-only | head -20]
-
-The path encodes the complete object identity: resource type, namespace, name. /registry/deployments/kube-system/coredns is the CoreDNS Deployment. /registry/pods/kube-system lists all system pods. /registry/secrets is where Secrets land — which is why etcd encryption at rest matters.
-
-No magic. No separate database. No relational schema. Every kubectl get reads from one of these paths. Every kubectl apply writes to one. The API server is a rich, validating HTTP interface on top of etcd keys — with RBAC, admission webhooks, and conversion webhooks on top.
-
-The values are serialized protobufs. If you need to decode them, etcdhelper and auger are the tools.
-
-And now consider what we know about revisions: every kubectl patch, every controller status update, every annotation change — all revision entries accumulating in BoltDB. This is why kube-apiserver drives compaction every 5 minutes.""")
-
-# Watch
-s = std_slide("Watch: the controller engine", section_num=6)
-add_multiline(s, em(0.8), em(1.6), em(5), em(2), [
-    ("No polling!", ORANGE, True),
-    ("Controllers receive push events", LIGHT_GRAY, False),
-    ("via gRPC stream", LIGHT_GRAY, False),
-], size=18, line_spacing=1.4)
-add_code_block(s, em(0.8), em(3.5), em(11.5), em(2.6),
-"""# Terminal 1: watch
-$ etcdctl watch /registry/pods --prefix
-
-# Terminal 2: create a pod
-$ kubectl run nginx --image=nginx
-
-# → The watch shows the PUT event in real time
-# This is exactly what kubelet does""", size=13)
-add_multiline(s, em(0.8), em(6.15), em(11.5), em(0.8), [
-    ("⚠  ErrCompacted:", YELLOW, True),
-    ("If a watcher lags behind the compaction point, etcd closes the stream with ErrCompacted.", LIGHT_GRAY, False),
-    ("You must re-list all keys (GET /prefix) and resume watching from the current revision.", LIGHT_GRAY, False),
-], size=13, line_spacing=1.15)
-add_notes(s, """Every Kubernetes controller is an infinite loop that watches etcd and reconciles state. The scheduler watches /registry/pods for unscheduled pods. The deployment controller watches deployments. kubelet watches pods assigned to its node.
-
-They don't poll — they watch. A gRPC stream that etcd pushes events onto as they happen. This is why Kubernetes reacts in milliseconds, not seconds.
-
-And this is where revision history matters: if a controller restarts, it reconnects and says "give me all events from revision 5000." It catches up on everything it missed — as long as compaction hasn't removed that revision.
-
-[Terminal 1: etcdctl watch /registry/pods --prefix]
-[Terminal 2: kubectl run nginx --image=nginx]
-
-There's the PUT event — the serialized Pod protobuf landing in etcd. That's the same event the scheduler is watching for right now. This is exactly how pod scheduling is triggered.
-
-If a controller lags behind the compaction point, etcd closes the stream with ErrCompacted. The controller must then re-list all resources and resume watching from the current revision. Every well-implemented Kubernetes controller handles this case.""")
-
-# Kubernetes compaction and defrag
-s = std_slide("How Kubernetes handles compaction and defrag", section_num=6)
-add_multiline(s, em(0.8), em(1.6), em(11.5), em(5.0), [
-    ("You already know the mechanics from Section 2.", GRAY, False),
-    ("Here's who does what in Kubernetes:", WHITE, False),
-    ("", WHITE, False),
-    ("Compaction: automatic  ✓", GREEN, True),
-    ("kube-apiserver calls compact() every 5 min", LIGHT_GRAY, False),
-    ("Flag: --etcd-compaction-interval", GREEN, False),
-    ("", WHITE, False),
-    ("Defragmentation: NOT automatic  ✕", RED, True),
-    ("Nobody does it for you — not even managed K8s (verify!)", LIGHT_GRAY, False),
-    ("Automate it: github.com/ahrtr/etcd-defrag", ORANGE, False),
-    ("", WHITE, False),
-    ("Safe defrag order: followers first, leader last", YELLOW, False),
-], size=18, line_spacing=1.25)
-add_notes(s, """You already understand compact and defrag from Section 2. The only Kubernetes-specific angle:
-
-Compaction: kube-apiserver handles it. --etcd-compaction-interval defaults to 5 minutes. You don't need to configure etcd-side auto-compaction separately.
-
-Defragmentation: your responsibility. No managed provider guarantees it — check your SLA. The etcd-defrag project by ahrtr adds pre-flight health checks before running, making automated defrag safer.
-
-Safe order: followers first, leader last. Defragging the leader may trigger a re-election if it exceeds the election timeout.""")
-
-# Lease
-s = std_slide("Lease: distributed locks", section_num=6)
-add_multiline(s, em(0.8), em(1.6), em(5.8), em(3.5), [
-    ("How do Kubernetes leaders work?", WHITE, True),
-    ("", WHITE, False),
-    ("kube-scheduler and controller-manager use etcd leases", LIGHT_GRAY, False),
-    ("to elect a single active leader at a time.", LIGHT_GRAY, False),
-    ("", WHITE, False),
-    ("▸ Lease = TTL-based lock", ORANGE, False),
-    ("▸ If the leader doesn't renew → lease expires → new leader", LIGHT_GRAY, False),
-    ("▸ Namespace: kube-system / Object: Lease", LIGHT_GRAY, False),
-], size=18, line_spacing=1.3)
-# Callout: the lease-fsync connection
-_lb = s.shapes.add_shape(MSO_SHAPE.RECTANGLE, em(0.8), em(5.3), em(11.5), em(1.4))
-_lb.fill.solid()
-_lb.fill.fore_color.rgb = RGBColor(0x2A, 0x0A, 0x00)
-_lb.line.fill.solid()
-_lb.line.fill.fore_color.rgb = RED
-_lb.line.width = Pt(2)
-add_multiline(s, em(1.0), em(5.4), em(11.1), em(1.2), [
-    ("Slow disk → lease renewal delayed → scheduler loses leadership", YELLOW, True),
-    ("→ spurious control plane re-election — caused by a disk, not a bug", YELLOW, False),
-    ("etcd performance affects every layer above it.", WHITE, True),
-], size=16, line_spacing=1.25)
-add_notes(s, """kube-scheduler and kube-controller-manager both run as multiple replicas for HA. But you only want one scheduler making decisions at a time. How do they coordinate?
-
-Via etcd leases. The replica that acquires the lease is the active leader. It attempts to renew every 2 seconds (retryPeriod). If it cannot renew within 10 seconds (renewDeadline), it voluntarily releases leadership. A standby waits up to 15 seconds (leaseDuration) before forcing an acquisition. Standard distributed lock pattern.
-
-Observe it live: kubectl get leases -n kube-system.
-
-And this pattern is directly available to you in your own systems. If you're building a clustered Go service and need leader election, etcd gives you exactly this: create a lease, hold it, renew it, watch it expire. No external lock manager, no ZooKeeper, no Redis. The etcd client library has a built-in concurrency package that wraps this into a few lines of code. Same thing for distributed locks — acquire a lease, attach a key to it, and the key disappears automatically when you disconnect.
-
-Here's the connection that ties everything back. That lease renewal is an etcd write. It goes through Raft, it fsyncs to WAL. If WAL fsync latency is high, lease renewals are slow. If they're slow enough, the active scheduler loses its lease even though it's completely healthy. You get a spurious control plane leader re-election, caused by a slow disk.
-
-etcd performance affects every layer above it. Whether that layer is Kubernetes or your own application.
-
-That's the full picture.""")
-
-# ═══════════════════════════════════════════════════════
-#  FINAL SLIDE — Takeaway
+#  FINAL SLIDE — Closing claim
 # ═══════════════════════════════════════════════════════
 s = prs.slides.add_slide(prs.slide_layouts[6])
 set_bg(s, BG_SECTION)
 add_accent_bar(s, em(0), em(0), em(13.333), em(0.08))
-add_text(s, em(0.8), em(0.8), em(11), em(1),
-         "Takeaway", size=44, color=WHITE, bold=True)
-add_accent_bar(s, em(0.8), em(1.7), em(2), em(0.06))
-add_multiline(s, em(0.8), em(2.2), em(11), em(3.5), [
-    ("Three things to do on Monday morning:", ORANGE, True),
-    ("", WHITE, False),
-    ("1.  Check compaction: is --auto-compaction configured?", WHITE, False),
-    ("", WHITE, False),
-    ("2.  Measure disk latency: p99 WAL fsync < 10ms?", WHITE, False),
-    ("", WHITE, False),
-    ("3.  Test the restore: is the last snapshot valid?", WHITE, False),
-], size=22, line_spacing=1.3)
+add_text(s, em(0.8), em(2.5), em(11.5), em(2.5),
+         "etcd is not magic.\nIt's engineering.\nTreat it like the critical\ndatabase it is.",
+         size=40, color=YELLOW, bold=True)
+add_accent_bar(s, em(0.8), em(5.5), em(3), em(0.06))
 add_text(s, em(0.8), em(5.8), em(11), em(0.5),
-         "etcd is not magic. It's engineering. Treat it like the critical database it is.",
-         size=20, color=YELLOW, bold=True)
-add_text(s, em(0.8), em(6.5), em(11), em(0.5),
          "github.com/etcd-io/etcd  ·  etcd.io/docs",
          size=16, color=GRAY)
-add_notes(s, """Three concrete actions. Monday morning.
+add_notes(s, """[Pause. Let the slide sit.]
 
-One: check whether --auto-compaction-mode and --auto-compaction-retention are set on your etcd cluster. This is the single highest-leverage change you can make today. If they're not there, add them.
-
-Two: pull up etcd_disk_wal_fsync_duration_seconds p99 in your monitoring right now. Is it under 10ms? If it's above, you have an active problem — disk pressure that is silently degrading your cluster's stability.
-
-Three: restore a snapshot. Not "verify backups are running" — actually restore one to a test environment and confirm the data is there. If you've never done it, you don't have a disaster recovery plan.
-
-And if you're building distributed systems: etcd is not just Kubernetes plumbing. A strongly consistent watch-based store with leases and transactions solves a class of coordination problems that's very hard to get right from scratch — distributed config, leader election, service discovery. The client library is excellent, the API is simple, and you now know how it works under the hood.
+Remember the 200-node cluster from the opening? Compaction wasn't configured. Disk latency wasn't monitored. The backup had never been tested. Every one of those failures, you now know how to prevent.
 
 etcd is not magic. It's a well-engineered distributed system with well-understood failure modes. Now you understand them.
 
