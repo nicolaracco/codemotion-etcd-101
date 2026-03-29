@@ -369,7 +369,7 @@ Three healthy. Let's explore.""")
 
 # Demo: Getting to know our cluster
 s = std_slide("Getting to know our cluster", section_num=0, is_demo=True)
-add_code_block(s, em(0.8), em(1.6), em(11.5), em(4.5),
+add_code_block(s, em(0.8), em(1.6), em(11.5), em(2.5),
 """$ etcdctl endpoint status --write-out=table
 
 +----------------+------------------+---------+---------+-----------+...
@@ -377,10 +377,15 @@ add_code_block(s, em(0.8), em(1.6), em(11.5), em(4.5),
 +----------------+------------------+---------+---------+-----------+...
 | 127.0.0.1:2379 | 8e9e05c52164694d |  3.6.x  |  20 kB  |   true    |...
 | 127.0.0.1:2381 | ...              |  3.6.x  |  20 kB  |   false   |...
-| 127.0.0.1:2381 | ...              |  3.6.x  |  20 kB  |   false   |...
-+----------------+------------------+---------+---------+-----------+...
-
-# Observe: leader, raft term, raft index, db size""", size=13)
+| 127.0.0.1:2383 | ...              |  3.6.x  |  20 kB  |   false   |...
++----------------+------------------+---------+---------+-----------+...""", size=13)
+add_code_block(s, em(0.8), em(4.4), em(11.5), em(2.4),
+"""# While we talk theory, let's stress the cluster in the background:
+$ VALUE=$(head -c 256 /dev/urandom | base64)
+$ for i in $(seq 1 5000); do
+    etcdctl put /demo/key "${VALUE}-${i}"
+  done &
+# ↑ writing the same key 5,000 times — we'll check the result later""", size=13)
 add_notes(s, """etcdctl endpoint status with table output gives us a complete picture in one command.
 
 Endpoint, member ID, version, database size, who is the leader — and in the full output, the Raft term and Raft index.
@@ -389,9 +394,14 @@ The term starts at 1 and increments with every leader election. A rising term in
 
 [Run: etcdctl endpoint status --write-out=table]
 
-Notice the DB SIZE column — about 20KB for a fresh cluster. We'll come back to that number later — it's going to grow in a way that surprises almost everyone.
+Notice the DB SIZE column — about 20KB for a fresh cluster.
 
-Now let's bust some myths.""")
+Now launch the write loop in the background. We're going to write the same key 5,000 times with a ~256 byte value. By the time we reach the revision model slides, it'll be done and we can see what happened to the DB size.
+
+[Run: VALUE=$(head -c 256 /dev/urandom | base64)]
+[Run: for i in $(seq 1 5000); do etcdctl put /demo/key "${VALUE}-${i}"; done &]
+
+Let it run. Now let's bust some myths.""")
 
 # ═══════════════════════════════════════════════════════
 #  SLIDE — The parts they teach you
@@ -747,28 +757,31 @@ In Kubernetes that means hundreds of controllers writing status updates, annotat
 # Demo: DB growth
 s = std_slide("Watch the DB grow", section_num=2, is_demo=True)
 add_code_block(s, em(0.8), em(1.6), em(11.5), em(4.5),
-"""# Initial state
-$ etcdctl endpoint status --write-out=json | jq '.[] | .Status.dbSize'
-20480
+"""# Remember: we launched 5,000 writes at the start
+# Same key, ~256-byte value, every write = new revision
 
-# Write the same key 5,000 times
-$ VALUE=$(head -c 256 /dev/urandom | base64)
-$ for i in $(seq 1 5000); do
-    etcdctl put /demo/key "${VALUE}-${i}"
-  done
+# Before (fresh cluster):  20 KB
 
-# State after
+# Now:
 $ etcdctl endpoint status --write-out=json | jq '.[] | .Status.dbSize'
 2392064   # ~2.3 MB for ONE key!
 
-# 5,000 revisions all retained""", size=13)
-add_notes(s, """We start with 20KB. I'm going to write the same key five thousand times — same key, larger values.
+# Only ONE key exists:
+$ etcdctl get /demo/key --count-only
+1
 
-[Pre-generate VALUE with /dev/urandom | base64, then run the for loop]
+# But 5,000 revisions are all retained""", size=13)
+add_notes(s, """Remember the write loop we launched at the start? Let's see what it did.
 
-[Run: etcdctl endpoint status]
+[Run: etcdctl endpoint status --write-out=json | jq '.[] | .Status.dbSize']
 
 Two point three megabytes. For one key. Five thousand revisions, all retained.
+
+[Run: etcdctl get /demo/key --count-only — shows "1", confirming a single key]
+
+This is MVCC in action. Every write increments a global revision counter. etcd keeps every version until explicitly compacted.
+
+Scale that to production: hundreds of objects reconciled per second, indefinitely. Without compaction, etcd grows until it hits its quota. That quota is 2 GB by default.
 
 We're at 2.3 MB. Our lab quota is 3 MB. What happens if we keep writing?""")
 
@@ -1106,7 +1119,67 @@ The classic question: why not 4 nodes? With 4 nodes, quorum is still 3 — you c
 
 Three nodes is right for most production deployments. It handles the most common failure — one node down: planned maintenance, rolling upgrade, bad disk, AZ outage — with minimal overhead.
 
-Five nodes makes sense only if you genuinely need to survive two simultaneous failures, for example across three availability zones.""")
+Five nodes makes sense only if you genuinely need to survive two simultaneous failures, for example across three availability zones.
+
+Now — what happens when the network splits?""")
+
+# Network partition and split-brain
+s = std_slide("Network partition and split-brain", section_num=4)
+add_multiline(s, em(0.8), em(1.6), em(5.8), em(5.2), [
+    ("Split-brain:", RED, True),
+    ("Two halves both accept writes → data diverges", LIGHT_GRAY, False),
+    ("", WHITE, False),
+    ("Why Raft prevents it:", GREEN, True),
+    ("A leader needs a majority to be elected", LIGHT_GRAY, False),
+    ("AND a majority to commit any write.", LIGHT_GRAY, False),
+    ("You can't have two majorities at once.", WHITE, True),
+    ("", WHITE, False),
+    ("3 nodes, split 2 vs 1:", ORANGE, True),
+    ("Side with 2 → quorum, elects leader, works", GREEN, False),
+    ("Side with 1 → no quorum, stalls", RED, False),
+    ("", WHITE, False),
+    ("5 nodes, split 3 vs 2:", ORANGE, True),
+    ("Side with 3 → quorum, elects leader, works", GREEN, False),
+    ("Side with 2 → can't elect, can't commit, stalls", RED, False),
+], size=15, line_spacing=1.15)
+# Right: diagram — 5 nodes, 3-2 partition
+# Majority side (3 nodes)
+_dbox(s, 7.40, 1.80, 1.50, 0.55, "etcd2", GREEN, WHITE, size=12, bold=True)
+_dbox(s, 7.40, 2.60, 1.50, 0.55, "etcd3", GREEN, WHITE, size=12, bold=True)
+_dbox(s, 7.40, 3.40, 1.50, 0.55, "etcd4", GREEN, WHITE, size=12, bold=True)
+add_text(s, em(7.20), em(4.10), em(1.90), em(0.35), "NEW LEADER", size=10, color=GREEN, bold=True, align=PP_ALIGN.CENTER)
+add_text(s, em(7.20), em(4.45), em(1.90), em(0.35), "✓ quorum 3/5", size=11, color=GREEN, align=PP_ALIGN.CENTER)
+# Partition line
+_pl = _dline(s, 9.70, 1.50, 9.70, 4.80, RED)
+_pl.line.width = Pt(3)
+add_text(s, em(9.30), em(4.85), em(1.20), em(0.30), "PARTITION", size=9, color=RED, bold=True, align=PP_ALIGN.CENTER)
+# Minority side (2 nodes)
+_dbox(s, 10.50, 2.20, 1.50, 0.55, "etcd1", RGBColor(0x40, 0x20, 0x20), RED, size=12, bold=True)
+add_text(s, em(10.30), em(2.85), em(1.90), em(0.30), "OLD LEADER", size=9, color=RED, bold=True, align=PP_ALIGN.CENTER)
+_dbox(s, 10.50, 3.40, 1.50, 0.55, "etcd5", RGBColor(0x40, 0x20, 0x20), RED, size=12, bold=True)
+add_text(s, em(10.30), em(4.10), em(1.90), em(0.35), "✕ no quorum", size=11, color=RED, align=PP_ALIGN.CENTER)
+add_text(s, em(10.30), em(4.45), em(1.90), em(0.35), "can't elect or commit", size=10, color=GRAY, align=PP_ALIGN.CENTER)
+# Bottom: what happens when healed
+add_multiline(s, em(7.20), em(5.30), em(5.8), em(1.3), [
+    ("When partition heals:", ORANGE, True),
+    ("Old leader discovers higher term → steps down", LIGHT_GRAY, False),
+    ("Catches up via Raft log. Uncommitted entries discarded.", GRAY, False),
+], size=13, line_spacing=1.2)
+add_notes(s, """Split-brain is the worst failure mode in distributed systems. Two halves of a cluster both accept writes, data diverges, and you can't merge it back.
+
+Raft makes split-brain mathematically impossible. A leader needs a majority to be elected AND a majority to commit any write. You cannot have two disjoint majorities — that's arithmetic.
+
+With 3 nodes, a partition always creates a 2-vs-1 split. The side with 2 has quorum, elects a leader, keeps working. The isolated node stalls.
+
+With 5 nodes, a 3-vs-2 split is the interesting case. The side with 3 has quorum — it elects a new leader and keeps serving reads and writes. The side with 2 cannot elect a leader (needs 3 votes) and cannot commit writes (needs 3 acks). Even if the old leader is on the 2-node side, it can't do anything useful. Clients on that side get timeouts.
+
+The subtle part: the old leader doesn't step down instantly. Until the election timeout fires, it still thinks it's the leader. But it can't commit — writes queue up and time out. With linearizable reads (the default), reads also fail because the leader can't confirm it's still current. Serializable reads can return stale data.
+
+When the partition heals: the old leader discovers a higher Raft term from the new leader, steps down to follower, and catches up via Raft log. Any uncommitted entries are silently discarded — they were never committed, so no data was lost.
+
+This is why odd-number clusters matter: in a 4-node cluster, a 2-vs-2 split means NO side has quorum, and the entire cluster stalls. With odd numbers, one side always wins.
+
+Let's now see node failures in action on our lab cluster.""")
 
 # Demo: kill a node
 s = std_slide("Losing a node", section_num=4, is_demo=True)
