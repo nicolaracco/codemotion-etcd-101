@@ -238,16 +238,101 @@ add_text(s, em(0.8), em(5.0), em(11.5), em(0.6),
          "Nicola Racco  ·  Cloud Native Architect & CTO  ·  CoNDENSE.tech", size=18, color=LIGHT_GRAY)
 add_notes(s, """Good morning everyone. My name is Nicola Racco, I'm Cloud Native Architect and CTO at CoNDENSE.tech.
 
-Most of you are here because you've seen etcd listed as a Kubernetes dependency and wondered what it actually does — or because etcd has surprised you in production at 3am.
+Last year I watched a 200-node Kubernetes cluster go completely read-only. Deployments frozen. Pods not scheduling. Every controller retrying in a loop. The root cause? etcd hit its 2 GB storage quota — because nobody had configured compaction. One number, one oversight, total outage.
 
-I want to be explicit about what this talk is and isn't. This is a talk about etcd itself: its architecture, its failure modes, its performance characteristics. We'll treat it as a database in its own right, not just as Kubernetes plumbing. Kubernetes will appear at the very end as a case study — the world's most successful etcd user. But the goal is that you leave understanding etcd well enough to operate it, reason about it, and potentially use it in your own systems.
+That's what this talk is about. Not the textbook definition of etcd — the parts that burn you in production.
 
 Live demos throughout. Everything runs on a three-node cluster in Docker. You can reproduce it tonight.
 
 Let's go.""")
 
 # ═══════════════════════════════════════════════════════
-#  SLIDE 2 — What is etcd?
+#  SLIDE — The parts they teach you
+# ═══════════════════════════════════════════════════════
+s = prs.slides.add_slide(prs.slide_layouts[6])
+set_bg(s, BG_DARK)
+add_accent_bar(s, em(0), em(0), em(13.333), em(0.06))
+add_text(s, em(0.8), em(0.2), em(11), em(0.8),
+         "The parts they teach you", size=32, color=WHITE, bold=True)
+add_text(s, em(0.8), em(0.9), em(11), em(0.4),
+         "a quick tour of the internet's etcd wisdom", size=16, color=GRAY)
+
+myths = [
+    '"Kubernetes handles etcd for you."',
+    '"More etcd nodes = more performance."',
+    '"Just bump --quota-backend-bytes to 8 GB. Problem solved."',
+    '"Disk I/O doesn\'t matter for etcd — it\'s mostly reads."',
+]
+y = em(2.2)
+row_h = em(1.1)
+for myth in myths:
+    add_text(s, em(0.55), y, em(0.45), row_h, "✕", size=22, color=RED, bold=True)
+    add_text(s, em(1.1), y, em(11.8), row_h, myth, size=22, color=LIGHT_GRAY)
+    y += row_h
+
+add_notes(s, """How many of you have hit the 2 GB alarm in production? [pause] About a third of the room — that's typical.
+
+[Pause on each myth. Let the audience read it before you comment.]
+
+"Kubernetes handles etcd for you." True for managed clusters, until it isn't. When etcd goes down, the expectation is that you know what to do. If you self-host, you're fully responsible. This myth is behind the majority of etcd production outages.
+
+"More etcd nodes = more performance." Actually the opposite. Every write must be acknowledged by a quorum. Going from 3 to 5 nodes slows write throughput by about 5%.
+
+"Just bump --quota-backend-bytes to 8 GB." The most common Stack Overflow answer. It treats the symptom. The database is growing because compaction isn't running. Making the bucket bigger just delays the explosion.
+
+"Disk I/O doesn't matter — it's mostly reads." etcd is far more sensitive to disk performance than people expect — the consequences go beyond slow writes.
+
+These aren't edge cases. Each one has caused real production incidents.
+
+Before we go further — a question some of you are probably thinking about.""")
+
+# ═══════════════════════════════════════════════════════
+#  SLIDE — But isn't etcd being replaced?
+# ═══════════════════════════════════════════════════════
+s = std_slide("But isn't etcd being replaced?", section_num=0)
+
+# Left: context
+add_multiline(s, em(0.8), em(1.6), em(7.5), em(5.0), [
+    ("The Kubernetes steering committee", ORANGE, True),
+    ("has discussed making the storage backend pluggable.", LIGHT_GRAY, False),
+    ("Not because etcd is broken —", LIGHT_GRAY, False),
+    ("because operators want more deployment flexibility.", LIGHT_GRAY, False),
+    ("", WHITE, False),
+    ("Kine: a thin compatibility shim", ORANGE, True),
+    ("▸ etcd-compatible gRPC → SQL (Postgres, MySQL, SQLite)", LIGHT_GRAY, False),
+    ("▸ k3s uses SQLite in single-server mode, etcd in HA", LIGHT_GRAY, False),
+    ("▸ Niche use cases — not production-grade clusters", LIGHT_GRAY, False),
+], size=17, line_spacing=1.3)
+
+# Right: verdict box
+_v_bg = s.shapes.add_shape(MSO_SHAPE.RECTANGLE, em(9.0), em(1.5), em(4.1), em(5.1))
+_v_bg.fill.solid()
+_v_bg.fill.fore_color.rgb = RGBColor(0x1A, 0x2A, 0x1A)
+_v_bg.line.fill.solid()
+_v_bg.line.fill.fore_color.rgb = ORANGE
+_v_bg.line.width = Pt(1.5)
+_v_bg.shadow.inherit = False
+add_text(s, em(9.2), em(1.8), em(3.7), em(0.5), "The answer:", size=14, color=GRAY)
+add_text(s, em(9.2), em(2.4), em(3.7), em(1.5), "No.", size=52, color=ORANGE, bold=True)
+add_multiline(s, em(9.2), em(4.1), em(3.7), em(2.4), [
+    ("Every kubeadm, EKS, GKE,", WHITE, False),
+    ("and AKS control plane runs etcd.", WHITE, False),
+    ("", WHITE, False),
+    ("Kine covers edge and dev.", GRAY, False),
+    ("Not production clusters.", GRAY, False),
+], size=16, line_spacing=1.3)
+add_notes(s, """I get this question every time. Let's address it up front.
+
+The Kubernetes steering committee has discussed making the storage backend pluggable. The core question isn't "is etcd bad" — it's "should Kubernetes be storage-backend-agnostic?"
+
+Kine implements the etcd gRPC API and translates calls to SQL. k3s uses it with SQLite in single-server mode — useful for edge devices, CI environments. In HA mode, k3s uses embedded etcd.
+
+But the reality: every kubeadm cluster, every EKS, GKE, and AKS control plane — etcd. The discussion is about long-term flexibility, not an active migration.
+
+So no, etcd is not being replaced. That's why we're here. Now let me show you what it actually is.""")
+
+# ═══════════════════════════════════════════════════════
+#  SLIDE — What is etcd?
 # ═══════════════════════════════════════════════════════
 s = std_slide("What is etcd?", section_num=0)
 add_multiline(s, em(0.8), em(1.6), em(6), em(5), [
@@ -401,90 +486,7 @@ Now launch the write loop in the background. We're going to write the same key 5
 [Run: VALUE=$(head -c 256 /dev/urandom | base64)]
 [Run: for i in $(seq 1 5000); do etcdctl put /demo/key "${VALUE}-${i}"; done &]
 
-Let it run. Now let's bust some myths.""")
-
-# ═══════════════════════════════════════════════════════
-#  SLIDE — The parts they teach you
-# ═══════════════════════════════════════════════════════
-s = prs.slides.add_slide(prs.slide_layouts[6])
-set_bg(s, BG_DARK)
-add_accent_bar(s, em(0), em(0), em(13.333), em(0.06))
-add_text(s, em(0.8), em(0.2), em(11), em(0.8),
-         "The parts they teach you", size=32, color=WHITE, bold=True)
-add_text(s, em(0.8), em(0.9), em(11), em(0.4),
-         "a quick tour of the internet's etcd wisdom", size=16, color=GRAY)
-
-myths = [
-    '"Kubernetes handles etcd for you."',
-    '"More etcd nodes = more performance."',
-    '"Just bump --quota-backend-bytes to 8 GB. Problem solved."',
-    '"Disk I/O doesn\'t matter for etcd — it\'s mostly reads."',
-]
-y = em(2.2)
-row_h = em(1.1)
-for myth in myths:
-    add_text(s, em(0.55), y, em(0.45), row_h, "✕", size=22, color=RED, bold=True)
-    add_text(s, em(1.1), y, em(11.8), row_h, myth, size=22, color=LIGHT_GRAY)
-    y += row_h
-
-add_notes(s, """So that's what etcd is on paper. Let's see what the internet has made of it.
-
-[Pause on each one. Let the audience read it before you comment.]
-
-"Kubernetes handles etcd for you." True for managed clusters, until it isn't. When etcd goes down, the expectation is that you know what to do. If you self-host, you're fully responsible. This myth is behind the majority of etcd production outages — teams discover they have no valid backup only when they need to restore.
-
-"More etcd nodes = more performance." Actually the opposite. Every write must be acknowledged by a quorum. Going from 3 to 5 nodes slows write throughput by about 5%. This is in the official etcd FAQ and still surprises engineers who come from systems where adding replicas helps.
-
-"Just bump --quota-backend-bytes to 8 GB." The most common Stack Overflow answer when someone hits the space alarm. It treats the symptom. The database is growing because compaction isn't running. Making the bucket bigger just delays the explosion.
-
-"Disk I/O doesn't matter — it's mostly reads." etcd is far more sensitive to disk performance than people expect — and the consequences go beyond slow writes. We'll see exactly why in Section 3.
-
-These aren't edge cases. Each one has caused real production incidents. Let's now understand why — starting from the architecture.""")
-
-# ═══════════════════════════════════════════════════════
-#  SLIDE — But isn't etcd being replaced?
-# ═══════════════════════════════════════════════════════
-s = std_slide("But isn't etcd being replaced?", section_num=0)
-
-# Left: context
-add_multiline(s, em(0.8), em(1.6), em(7.5), em(5.0), [
-    ("The Kubernetes steering committee", ORANGE, True),
-    ("has discussed making the storage backend pluggable.", LIGHT_GRAY, False),
-    ("Not because etcd is broken —", LIGHT_GRAY, False),
-    ("because operators want more deployment flexibility.", LIGHT_GRAY, False),
-    ("", WHITE, False),
-    ("Kine: a thin compatibility shim", ORANGE, True),
-    ("▸ etcd-compatible gRPC → SQL (Postgres, MySQL, SQLite)", LIGHT_GRAY, False),
-    ("▸ k3s uses SQLite in single-server mode, etcd in HA", LIGHT_GRAY, False),
-    ("▸ Niche use cases — not production-grade clusters", LIGHT_GRAY, False),
-], size=17, line_spacing=1.3)
-
-# Right: verdict box
-_v_bg = s.shapes.add_shape(MSO_SHAPE.RECTANGLE, em(9.0), em(1.5), em(4.1), em(5.1))
-_v_bg.fill.solid()
-_v_bg.fill.fore_color.rgb = RGBColor(0x1A, 0x2A, 0x1A)
-_v_bg.line.fill.solid()
-_v_bg.line.fill.fore_color.rgb = ORANGE
-_v_bg.line.width = Pt(1.5)
-_v_bg.shadow.inherit = False
-add_text(s, em(9.2), em(1.8), em(3.7), em(0.5), "The answer:", size=14, color=GRAY)
-add_text(s, em(9.2), em(2.4), em(3.7), em(1.5), "No.", size=52, color=ORANGE, bold=True)
-add_multiline(s, em(9.2), em(4.1), em(3.7), em(2.4), [
-    ("Every kubeadm, EKS, GKE,", WHITE, False),
-    ("and AKS control plane runs etcd.", WHITE, False),
-    ("", WHITE, False),
-    ("Kine covers edge and dev.", GRAY, False),
-    ("Not production clusters.", GRAY, False),
-], size=16, line_spacing=1.3)
-add_notes(s, """Before we go deeper, let's address the question I get every time I give a talk about etcd.
-
-The Kubernetes steering committee has had a public discussion about whether etcd should remain the mandatory storage backend. The core question isn't "is etcd bad" — it's "should Kubernetes be storage-backend-agnostic?" etcd was the right choice in 2014. But the ecosystem has matured, and operators have asked for more flexibility.
-
-Kine is the concrete result of that discussion. It implements the etcd gRPC API and translates calls to SQL. k3s uses it with SQLite in single-server mode — useful for edge devices, single-node clusters, CI environments where operational simplicity matters more than consistency guarantees. In HA mode, k3s uses embedded etcd.
-
-But here's the reality: every kubeadm cluster, every EKS, GKE, and AKS control plane, every RKE deployment — etcd. The steering committee discussion is about long-term architectural flexibility, not an active migration. Kine-based deployments are designed for scenarios where etcd's operational requirements would be disproportionate — not production workloads.
-
-So: no, etcd is not being replaced in any meaningful timeframe for production Kubernetes. That's why we're here. Let's open it up.""")
+Let it run. Now let's open up the architecture.""")
 
 # ═══════════════════════════════════════════════════════
 #  SECTION 1 — The right mental model
@@ -595,27 +597,51 @@ $ docker exec etcd1 sh -c \\
   'ls -lh /etcd-data/member/snap/db'
 
 -rw------- 1 root root 20.0K db""", size=13)
-add_multiline(s, em(7.4), em(4.6), em(5.1), em(2.2), [
-    ("Meta pages  (crash safety)", ORANGE, True),
-    ("2 meta pages alternate on each commit", LIGHT_GRAY, False),
-    ("Each holds: B+ tree root, freelist, txn ID", GRAY, False),
-    ("", WHITE, False),
-    ("Two-phase commit:", LIGHT_GRAY, False),
-    ("① Data pages + fdatasync", LIGHT_GRAY, False),
-    ("② Meta page + fsync  ← commit point", YELLOW, False),
-    ("Crash? Other meta page → last valid state", GRAY, False),
-], size=13, line_spacing=1.2)
 add_notes(s, """BoltDB is the component that causes most of the operational surprises in production.
 
 It's embedded in the etcd process — no external server, single file on disk. That file IS your database. When you take a snapshot, you're copying this file. When you restore, you're replacing this file.
 
 Reads use memory-mapped I/O. The OS maps the file into virtual address space — once a page is in the page cache, reads don't hit the storage device. This is why etcd's memory footprint should ideally cover the entire database: evicted pages become disk reads.
 
-Writes are serialized, one transaction at a time. In practice this is not a constraint: Raft already serializes writes through the leader, so BoltDB never sees concurrent writes.
+Writes are serialized, one transaction at a time. In practice this is not a constraint: Raft already serializes writes through the leader, so BoltDB never sees concurrent writes.""")
 
-Meta pages are how BoltDB achieves crash safety. The db file has two meta pages — page 0 and page 1 — each containing a pointer to the root of the B+ tree, the freelist location, and the current transaction ID. On every commit, BoltDB writes to whichever meta page wasn't used last. The two-phase commit is: first, write all dirty data pages and fdatasync. Second, write the new meta page and fsync. That second fsync is the commit point. If the process crashes between the two, the previous meta page still points to a fully consistent state. This is why etcd does ≥ 3 fsyncs per write: one for WAL, one for BoltDB data pages, one for BoltDB meta page.
+# BoltDB crash safety: meta pages
+s = std_slide("How BoltDB stays crash-safe", section_num=1)
+add_multiline(s, em(0.8), em(1.6), em(5.8), em(5.0), [
+    ("Two meta pages", ORANGE, True),
+    ("Page 0 and Page 1 alternate on each commit", LIGHT_GRAY, False),
+    ("Each holds: B+ tree root, freelist pointer, txn ID", GRAY, False),
+    ("", WHITE, False),
+    ("Two-phase commit:", ORANGE, True),
+    ("① Write dirty data pages + fdatasync", LIGHT_GRAY, False),
+    ("② Write meta page + fsync", YELLOW, True),
+    ("   ↑ this is the commit point", GRAY, False),
+    ("", WHITE, False),
+    ("Crash between ① and ②?", WHITE, True),
+    ("The other meta page still points to", LIGHT_GRAY, False),
+    ("the last fully consistent state.", LIGHT_GRAY, False),
+    ("No corruption. No recovery needed.", GREEN, False),
+], size=17, line_spacing=1.2)
+add_multiline(s, em(7.2), em(1.6), em(5.5), em(3.0), [
+    ("Why this matters for operations:", ORANGE, True),
+    ("", WHITE, False),
+    ("≥ 3 fsyncs per write:", WHITE, True),
+    ("  1. WAL fdatasync", LIGHT_GRAY, False),
+    ("  2. BoltDB data pages fdatasync", LIGHT_GRAY, False),
+    ("  3. BoltDB meta page fsync", YELLOW, False),
+    ("", WHITE, False),
+    ("Every fsync hits the disk.", LIGHT_GRAY, False),
+    ("Disk latency = etcd latency.", RED, True),
+], size=17, line_spacing=1.2)
+add_notes(s, """Meta pages are how BoltDB achieves crash safety without a separate recovery log.
 
-In a moment you'll see this file in our lab cluster. But before we spin it up — let me show you how BoltDB actually stores etcd's data, because it's not what most people expect.""")
+The db file has two meta pages — page 0 and page 1 — each containing a pointer to the root of the B+ tree, the freelist location, and the current transaction ID. On every commit, BoltDB writes to whichever meta page wasn't used last.
+
+The two-phase commit: first, write all dirty data pages and fdatasync. Second, write the new meta page and fsync. That second fsync is the commit point. If the process crashes between the two, the previous meta page still points to a fully consistent state. No WAL replay, no recovery procedure — just use the other meta page.
+
+This is why etcd does ≥ 3 fsyncs per write: one for WAL, one for BoltDB data pages, one for BoltDB meta page. Each one hits the disk. This is the direct connection between disk latency and etcd performance that we'll explore in Section 3.
+
+Now let me show you how BoltDB actually stores etcd's data — because it's not what most people expect.""")
 
 # BoltDB: data layout
 s = std_slide("BoltDB: how etcd uses it", section_num=1)
@@ -878,7 +904,9 @@ Defragmentation rewrites the BoltDB file from scratch, containing only live data
 
 Three megabytes down to 20 kilobytes, and writes are back.
 
-For production: --auto-compaction-mode=periodic --auto-compaction-retention=5m handles compaction automatically. Then schedule periodic defrag — weekly is usually enough — and monitor the gap between dbSize and dbSizeInUse in endpoint status.""")
+For production: --auto-compaction-mode=periodic --auto-compaction-retention=5m handles compaction automatically. Then schedule periodic defrag — weekly is usually enough — and monitor the gap between dbSize and dbSizeInUse in endpoint status.
+
+We fixed the symptom. But why did the database grow so fast in the first place? The answer is in how etcd writes to disk — and that's where performance engineering starts.""")
 
 # ═══════════════════════════════════════════════════════
 #  SECTION 3 — Write Amplification
@@ -886,7 +914,7 @@ For production: --auto-compaction-mode=periodic --auto-compaction-retention=5m h
 s = section_slide("Write Amplification and Performance", 3, "Where latency hides")
 add_notes(s, """Section 3: Write Amplification and Performance.
 
-We've referenced disk I/O several times already. Now let's understand exactly why — down to the number of fsyncs per write — and what numbers to watch in your monitoring.""")
+We fixed the quota alarm, but the real question is: why does etcd write so much to disk in the first place? The answer involves fsyncs, write amplification, and the direct link between your disk and your cluster's throughput ceiling.""")
 
 # Write path
 s = std_slide("The write path", section_num=3)
@@ -996,52 +1024,37 @@ EBS gp2 is the most common production trap: performs fine until burst credits dr
 
 # Auth and RBAC
 s = std_slide("Auth and RBAC: the hidden latency tax", section_num=3)
-add_multiline(s, em(0.8), em(1.6), em(5.8), em(5.0), [
-    ("How it works:", ORANGE, True),
+add_multiline(s, em(0.8), em(1.6), em(11.5), em(3.0), [
+    ("etcd has built-in RBAC: users, roles, key-prefix permissions", LIGHT_GRAY, False),
+    ("Two auth methods: password (bcrypt) or TLS client cert", LIGHT_GRAY, False),
+    ("Two token types: simple (server-validated) or jwt (stateless)", LIGHT_GRAY, False),
     ("", WHITE, False),
-    ("▸ Users, roles, permissions per key prefix", LIGHT_GRAY, False),
-    ("▸ Auth methods: password or TLS client cert", LIGHT_GRAY, False),
-    ("▸ Token types:", LIGHT_GRAY, False),
-    ("  simple  — server-side, validated per TTL", LIGHT_GRAY, False),
-    ("  jwt     — stateless, validated locally", GREEN, False),
-    ("", WHITE, False),
-    ("$ etcdctl auth enable", GREEN, False),
-    ("$ etcdctl user add alice", GREEN, False),
-    ("$ etcdctl role grant-permission r \\", GREEN, False),
-    ("    readwrite /app/ --prefix", GREEN, False),
-    ("$ etcdctl user grant-role alice r", GREEN, False),
-], size=15, line_spacing=1.25, font_name="Cascadia Code")
-add_multiline(s, em(7.0), em(1.6), em(5.8), em(3.2), [
-    ("Performance impact:", ORANGE, True),
-    ("", WHITE, False),
-    ("▸ bcrypt is slow by design: ~100 ms per", LIGHT_GRAY, False),
-    ("  password hash on token renewal", LIGHT_GRAY, False),
-    ("▸ simple tokens: re-auth hits etcd on every", LIGHT_GRAY, False),
-    ("  TTL expiry — bottleneck under load", RED, False),
-    ("▸ jwt tokens: no etcd lookup on renewal", GREEN, False),
-    ("  → always prefer jwt in production", GREEN, False),
-], size=15, line_spacing=1.25)
-_ab = s.shapes.add_shape(MSO_SHAPE.RECTANGLE, em(7.0), em(4.9), em(5.8), em(1.8))
+    ("The performance trap:", RED, True),
+    ("▸ bcrypt: ~100 ms per password hash — every token renewal", LIGHT_GRAY, False),
+    ("▸ simple tokens: re-auth hits etcd on every TTL expiry — bottleneck under load", RED, False),
+    ("▸ jwt tokens: no etcd lookup on renewal → always prefer jwt", GREEN, False),
+    ("▸ Auth enabled with simple tokens can reduce throughput by 30–50%", YELLOW, True),
+], size=17, line_spacing=1.25)
+# Kubernetes callout box
+_ab = s.shapes.add_shape(MSO_SHAPE.RECTANGLE, em(0.8), em(5.0), em(11.5), em(1.6))
 _ab.fill.solid()
 _ab.fill.fore_color.rgb = RGBColor(0x1A, 0x0A, 0x00)
 _ab.line.fill.solid()
 _ab.line.fill.fore_color.rgb = ORANGE
 _ab.line.width = Pt(1.5)
-add_multiline(s, em(7.2), em(5.0), em(5.4), em(1.6), [
+add_multiline(s, em(1.0), em(5.1), em(11.1), em(1.4), [
     ("Kubernetes does not enable etcd auth.", ORANGE, True),
-    ("kube-apiserver is the auth boundary —", LIGHT_GRAY, False),
-    ("it connects via TLS client cert, not password.", LIGHT_GRAY, False),
-    ("Enabling auth adds latency for no gain.", GRAY, False),
-], size=14, line_spacing=1.25)
-add_notes(s, """etcd has its own built-in RBAC system, completely separate from Kubernetes RBAC.
+    ("kube-apiserver is the auth boundary — it connects via TLS client cert.", LIGHT_GRAY, False),
+    ("Enabling etcd auth on a K8s cluster adds latency for no security gain.", GRAY, False),
+    ("If you run shared etcd (non-K8s), use jwt tokens + cert-based auth.", GREEN, False),
+], size=15, line_spacing=1.2)
+add_notes(s, """etcd has its own RBAC system, completely separate from Kubernetes RBAC.
 
-Two auth methods: password-based (bcrypt) or TLS client certificate. Certificate auth has no per-request cost beyond the TLS handshake. Password auth hits bcrypt on every token renewal — bcrypt is intentionally slow to resist brute force, ~100ms per hash. Under any meaningful request churn, this becomes a bottleneck.
+The performance impact is what matters here. Password auth uses bcrypt — intentionally slow, ~100ms per hash. With simple tokens, every TTL expiry triggers a re-auth that hits etcd. Under load, this becomes a write bottleneck. jwt tokens are stateless: sign once, validate locally. Always use jwt in production.
 
-Two token types matter enormously. simple tokens are validated server-side on each TTL expiry — every renewal is an etcd read, and if the TTL is short, renewals pile up. jwt tokens are stateless: the server signs a JWT at login and clients validate it locally, with no etcd lookup on each request. For any production workload, use jwt.
+Kubernetes does not enable etcd auth. The kube-apiserver authenticates users via its own auth stack and connects to etcd using a TLS client certificate as a privileged client. Enabling etcd auth on a Kubernetes cluster adds overhead to every request with no security improvement.
 
-The key insight for this audience: Kubernetes does not enable etcd auth. The kube-apiserver authenticates users via its own auth stack (OIDC, client certs, service account tokens) and connects to etcd using a TLS client certificate as a privileged client. etcd trusts that certificate unconditionally. If you enable etcd auth on a Kubernetes cluster, every kube-apiserver request to etcd adds auth overhead — and you get no security improvement, because the apiserver already has unrestricted access.
-
-Where etcd auth is actually useful: shared etcd clusters serving multiple applications, where you want to isolate which app can write to which key prefix.""")
+Where etcd auth is useful: shared etcd clusters serving multiple applications, where you need to isolate which app can write to which key prefix. In that case, use jwt tokens and certificate-based auth.""")
 
 # ═══════════════════════════════════════════════════════
 #  SECTION 4 — Leader election and quorum
@@ -1310,14 +1323,12 @@ The node syncs from a snapshot and rejoins.
 One expansion note: when adding new nodes — going from 3 to 5, for example — always add them as learners first with --learner. Learners receive the Raft log but don't count toward quorum, so the cluster stays safe while they catch up. Promote once in sync.""")
 
 # ═══════════════════════════════════════════════════════
-#  SECTION 5 — Backup & DR
+#  SECTION 5 — Operations
 # ═══════════════════════════════════════════════════════
-s = section_slide("Backup, Restore and Disaster Recovery", 5, "The only backup that matters")
-add_notes(s, """Section 5: Backup, Restore, and Disaster Recovery.
+s = section_slide("Operations", 5, "Backup, upgrades, monitoring")
+add_notes(s, """Section 5: Operations.
 
-The question is not whether you'll ever need to restore etcd. The question is whether you'll have a valid, tested snapshot when that moment comes.
-
-Let's make sure the answer is yes.""")
+Everything you need to keep etcd running in production: backups, upgrades, metrics, and emergency procedures. The question is not whether you'll ever need to restore etcd — it's whether you'll have a valid, tested snapshot when that moment comes.""")
 
 # Snapshot save/restore + automation
 s = std_slide("Snapshot: backup and restore", section_num=5, is_demo=True)
@@ -1363,16 +1374,8 @@ Your recovery point objective is directly tied to backup frequency. The cronjob 
 
 The hardest part, and the part most teams skip, is testing the restore. A backup you've never restored from is not a backup — it's a file. Automate restore verification, at minimum monthly, ideally in CI.""")
 
-# ═══════════════════════════════════════════════════════
-#  SECTION 6 — Troubleshooting
-# ═══════════════════════════════════════════════════════
-s = section_slide("Troubleshooting Toolkit", 6, "The metrics and alarms that matter")
-add_notes(s, """Section 6: Troubleshooting Toolkit.
-
-You now have the full mental model. Let's talk about how to diagnose problems quickly when they surface in production.""")
-
 # Rolling upgrades
-s = std_slide("Rolling upgrades: safe procedure", section_num=6)
+s = std_slide("Rolling upgrades: safe procedure", section_num=5)
 add_multiline(s, em(0.8), em(1.6), em(5.8), em(5.0), [
     ("Golden rules:", ORANGE, True),
     ("", WHITE, False),
@@ -1412,7 +1415,7 @@ One node at a time. Health check between each step. Never proceed if the cluster
 Ten minutes of careful work. One brief write blip at the very end. The full procedure with exact commands is at etcd.io/docs — no need to memorize the steps, just know the rules.""")
 
 # Metrics + checklist (merged)
-s = std_slide("Metrics & emergency checklist", section_num=6)
+s = std_slide("Metrics & emergency checklist", section_num=5)
 
 add_text(s, em(0.8), em(1.5), em(5.8), em(0.40), "Alert on these:", size=16, color=ORANGE, bold=True)
 critical = [
@@ -1463,7 +1466,7 @@ If you're on kube-prometheus-stack, etcd alert rules are included — just make 
 # ═══════════════════════════════════════════════════════
 #  SLIDE — Advanced troubleshooting tips
 # ═══════════════════════════════════════════════════════
-s = std_slide("Useful commands — take this home", section_num=6)
+s = std_slide("Useful commands — take this home", section_num=5)
 add_code_block(s, em(0.8), em(1.55), em(11.5), em(3.2),
 """# Which prefix is eating the most space?
 $ etcdctl get "" --prefix --keys-only \\
@@ -1497,10 +1500,10 @@ etcdhelper decodes the protobuf values Kubernetes stores in etcd — useful when
 # ═══════════════════════════════════════════════════════
 #  SECTION 7 — How Kubernetes uses etcd
 # ═══════════════════════════════════════════════════════
-s = section_slide("How Kubernetes uses etcd", 7, "Case study: the world's most successful etcd user")
-add_notes(s, """Section 7: How Kubernetes uses etcd.
+s = section_slide("How Kubernetes uses etcd", 6, "Case study: the world's most successful etcd user")
+add_notes(s, """You now have the complete etcd toolkit — architecture, failure modes, recovery, monitoring. Let's apply all of it to the system that brought most of you here: Kubernetes.
 
-This is the case study. Everything we've covered so far — we're now going to see it in the wild, in the most widely deployed etcd user in the world.
+This is the case study. Everything we've covered — we're now going to see it in the wild, in the most widely deployed etcd user in the world.
 
 The point isn't just "this is how Kubernetes works." It's the other direction: now that you understand etcd deeply, you can look at Kubernetes and see exactly why it's designed the way it is.
 
@@ -1509,7 +1512,7 @@ Note: the demos in this section target a Kubernetes cluster with etcd access. A 
 # ═══════════════════════════════════════════════════════
 #  SLIDE — Connecting to etcd in Kubernetes
 # ═══════════════════════════════════════════════════════
-s = std_slide("Connecting to etcd in Kubernetes", section_num=7)
+s = std_slide("Connecting to etcd in Kubernetes", section_num=6)
 add_multiline(s, em(0.8), em(1.6), em(5.8), em(5.0), [
     ("Static pod in kube-system", ORANGE, True),
     ("Managed directly by kubelet, not the scheduler", LIGHT_GRAY, False),
@@ -1558,7 +1561,7 @@ Option B: SSH to the control-plane node and run etcdctl from there. Use the heal
 For managed clusters (GKE, EKS, AKS): you don't have direct access — the control plane is opaque. This is a self-hosted / kubeadm scenario.""")
 
 # Kubernetes keys
-s = std_slide("Exploring /registry/", section_num=7)
+s = std_slide("Exploring /registry/", section_num=6)
 add_code_block(s, em(0.8), em(1.6), em(11.5), em(4.5),
 """# All Kubernetes keys
 $ etcdctl get /registry/ --prefix --keys-only | head -20
@@ -1586,7 +1589,7 @@ The values are serialized protobufs. If you need to decode them, etcdhelper and 
 And now consider what we know about revisions: every kubectl patch, every controller status update, every annotation change — all revision entries accumulating in BoltDB. This is why kube-apiserver drives compaction every 5 minutes.""")
 
 # Watch
-s = std_slide("Watch: the controller engine", section_num=7)
+s = std_slide("Watch: the controller engine", section_num=6)
 add_multiline(s, em(0.8), em(1.6), em(5), em(2), [
     ("No polling!", ORANGE, True),
     ("Controllers receive push events", LIGHT_GRAY, False),
@@ -1620,62 +1623,32 @@ There's the PUT event — the serialized Pod protobuf landing in etcd. That's th
 If a controller lags behind the compaction point, etcd closes the stream with ErrCompacted. The controller must then re-list all resources and resume watching from the current revision. Every well-implemented Kubernetes controller handles this case.""")
 
 # Kubernetes compaction and defrag
-s = std_slide("How Kubernetes handles compaction and defrag", section_num=7)
-add_multiline(s, em(0.8), em(1.6), em(5.6), em(2.5), [
-    ("Compaction: automatic", GREEN, True),
-    ("kube-apiserver sends compact() calls on a timer", LIGHT_GRAY, False),
-    ("Flag: --etcd-compaction-interval (default: 5m)", GREEN, False),
+s = std_slide("How Kubernetes handles compaction and defrag", section_num=6)
+add_multiline(s, em(0.8), em(1.6), em(11.5), em(5.0), [
+    ("You already know the mechanics from Section 2.", GRAY, False),
+    ("Here's who does what in Kubernetes:", WHITE, False),
     ("", WHITE, False),
-    ("Defragmentation: NOT automatic", RED, True),
-    ("You must run it. Nobody does it for you.", LIGHT_GRAY, False),
-], size=17, line_spacing=1.3)
-add_code_block(s, em(0.8), em(4.3), em(5.6), em(2.5),
-"""# Check kube-apiserver compaction setting
-$ kubectl -n kube-system get pod \\
-    kube-apiserver-<node> -o yaml \\
-    | grep compaction
-# --etcd-compaction-interval=5m0s
-
-# Check db size gap (compact but not defragged)
-$ etcdctl endpoint status --write-out=table
-# compare dbSize vs dbSizeInUse""", size=12)
-add_multiline(s, em(6.7), em(1.6), em(6.0), em(2.5), [
-    ("What managed K8s does for you:", ORANGE, True),
-    ("▸ GKE / EKS / AKS: compaction is automatic", LIGHT_GRAY, False),
-    ("▸ Most providers run periodic defrag too", LIGHT_GRAY, False),
-    ("▸ But SLAs differ — read the docs", YELLOW, False),
+    ("Compaction: automatic  ✓", GREEN, True),
+    ("kube-apiserver calls compact() every 5 min", LIGHT_GRAY, False),
+    ("Flag: --etcd-compaction-interval", GREEN, False),
     ("", WHITE, False),
-    ("If you self-host (kubeadm, k3s…):", ORANGE, True),
-    ("▸ Compaction: handled by kube-apiserver", LIGHT_GRAY, False),
-    ("▸ Defrag: your responsibility", RED, False),
+    ("Defragmentation: NOT automatic  ✕", RED, True),
+    ("Nobody does it for you — not even managed K8s (verify!)", LIGHT_GRAY, False),
+    ("Automate it: github.com/ahrtr/etcd-defrag", ORANGE, False),
     ("", WHITE, False),
-    ("Safe defrag order:", ORANGE, True),
-    ("Followers first · leader last", YELLOW, False),
-    ("(if defrag exceeds election timeout, a re-election may occur)", GRAY, False),
-], size=16, line_spacing=1.2)
-add_code_block(s, em(6.7), em(4.3), em(6.0), em(2.5),
-"""# Defrag all members (run periodically)
-$ etcdctl defrag \\
-    --endpoints=\\
-      http://localhost:2379,\\
-      http://localhost:2381,\\
-      http://localhost:2383
+    ("Safe defrag order: followers first, leader last", YELLOW, False),
+], size=18, line_spacing=1.25)
+add_notes(s, """You already understand compact and defrag from Section 2. The only Kubernetes-specific angle:
 
-# Automate with a CronJob or
-# github.com/ahrtr/etcd-defrag""", size=12)
-add_notes(s, """Compaction: automatic. kube-apiserver has a built-in compaction loop — --etcd-compaction-interval, defaulting to 5 minutes. It calls etcd's compact endpoint on a timer. If you're running etcd with Kubernetes, you don't need to configure etcd-side auto-compaction — the API server handles it.
+Compaction: kube-apiserver handles it. --etcd-compaction-interval defaults to 5 minutes. You don't need to configure etcd-side auto-compaction separately.
 
-Defragmentation: not automatic. Compaction marks pages as free; defrag reclaims the disk. Nobody does it for you. The endpoint status table shows both dbSize and dbSizeInUse — a large gap between them means fragmentation has accumulated and defrag would recover significant space.
+Defragmentation: your responsibility. No managed provider guarantees it — check your SLA. The etcd-defrag project by ahrtr adds pre-flight health checks before running, making automated defrag safer.
 
-For managed Kubernetes — GKE, EKS, AKS — the cloud provider typically handles both. But verify: SLAs and behavior differ between providers.
-
-For self-hosted Kubernetes — kubeadm, k3s, RKE — compaction is driven by kube-apiserver, defrag is yours. Follow the safe order: followers first, leader last. Defragging the leader causes a brief re-election; doing it last minimizes impact.
-
-The etcd-defrag project by ahrtr adds pre-flight health checks before running, making automated defrag safer in production.""")
+Safe order: followers first, leader last. Defragging the leader may trigger a re-election if it exceeds the election timeout.""")
 
 # Lease
-s = std_slide("Lease: distributed locks", section_num=7)
-add_multiline(s, em(0.8), em(1.6), em(11), em(4.5), [
+s = std_slide("Lease: distributed locks", section_num=6)
+add_multiline(s, em(0.8), em(1.6), em(5.8), em(3.5), [
     ("How do Kubernetes leaders work?", WHITE, True),
     ("", WHITE, False),
     ("kube-scheduler and controller-manager use etcd leases", LIGHT_GRAY, False),
@@ -1685,6 +1658,18 @@ add_multiline(s, em(0.8), em(1.6), em(11), em(4.5), [
     ("▸ If the leader doesn't renew → lease expires → new leader", LIGHT_GRAY, False),
     ("▸ Namespace: kube-system / Object: Lease", LIGHT_GRAY, False),
 ], size=18, line_spacing=1.3)
+# Callout: the lease-fsync connection
+_lb = s.shapes.add_shape(MSO_SHAPE.RECTANGLE, em(0.8), em(5.3), em(11.5), em(1.4))
+_lb.fill.solid()
+_lb.fill.fore_color.rgb = RGBColor(0x2A, 0x0A, 0x00)
+_lb.line.fill.solid()
+_lb.line.fill.fore_color.rgb = RED
+_lb.line.width = Pt(2)
+add_multiline(s, em(1.0), em(5.4), em(11.1), em(1.2), [
+    ("Slow disk → lease renewal delayed → scheduler loses leadership", YELLOW, True),
+    ("→ spurious control plane re-election — caused by a disk, not a bug", YELLOW, False),
+    ("etcd performance affects every layer above it.", WHITE, True),
+], size=16, line_spacing=1.25)
 add_notes(s, """kube-scheduler and kube-controller-manager both run as multiple replicas for HA. But you only want one scheduler making decisions at a time. How do they coordinate?
 
 Via etcd leases. The replica that acquires the lease is the active leader. It attempts to renew every 2 seconds (retryPeriod). If it cannot renew within 10 seconds (renewDeadline), it voluntarily releases leadership. A standby waits up to 15 seconds (leaseDuration) before forcing an acquisition. Standard distributed lock pattern.
