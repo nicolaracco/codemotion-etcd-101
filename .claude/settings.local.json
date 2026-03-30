@@ -3,7 +3,8 @@
     "allow": [
       "Bash(python:*)",
       "Bash(uv run python:*)",
-      "WebSearch"
+      "WebSearch",
+      "Bash(python3:*)"
     ]
   }
 }

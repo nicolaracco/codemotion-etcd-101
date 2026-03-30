@@ -15,34 +15,44 @@ from pygments import lex
 from pygments.lexers import BashLexer
 from pygments.token import Comment, Name, String, Number, Operator, Punctuation
 
-# ── Colors ──────────────────────────────────────────────
-BG_DARK    = RGBColor(0x1A, 0x1A, 0x2E)
-BG_SECTION = RGBColor(0x16, 0x16, 0x28)
-ORANGE     = RGBColor(0xFF, 0x6B, 0x35)
-WHITE      = RGBColor(0xFF, 0xFF, 0xFF)
-GRAY       = RGBColor(0xAA, 0xAA, 0xBB)
-LIGHT_GRAY = RGBColor(0xCC, 0xCC, 0xDD)
-CODE_BG    = RGBColor(0x0D, 0x0D, 0x1A)
-GREEN      = RGBColor(0x4E, 0xC9, 0xB0)
-YELLOW     = RGBColor(0xFF, 0xD7, 0x00)
-RED        = RGBColor(0xFF, 0x44, 0x44)
-DARK_ORANGE = RGBColor(0xB3, 0x40, 0x00)
-DARK_GREEN  = RGBColor(0x1A, 0x5C, 0x47)
-BLUE_BOX    = RGBColor(0x1A, 0x2E, 0x50)
+# ── Colors (matched to rm26 template: orange/blue scheme) ──
+# Template theme: dk1=#0E1E30, accent4=#FF5C00 (orange), lt2=#1E66FA (blue)
+# Semantic: WHITE = primary text, LIGHT_GRAY = secondary, GRAY = muted
+WHITE      = RGBColor(0x0E, 0x1E, 0x30)   # primary text — template dk1 (navy)
+LIGHT_GRAY = RGBColor(0x33, 0x42, 0x55)   # secondary body text
+GRAY       = RGBColor(0x6B, 0x7B, 0x8D)   # muted / tertiary
+ORANGE     = RGBColor(0xFF, 0x5C, 0x00)   # accent4 from template
+GREEN      = RGBColor(0x00, 0x96, 0x5C)   # accent3 from template
+YELLOW     = RGBColor(0xC4, 0x8A, 0x00)   # dark gold for light bg
+RED        = RGBColor(0xD8, 0x2A, 0x76)   # accent2 from template (magenta-red)
+DARK_ORANGE = RGBColor(0xC4, 0x46, 0x00)
+DARK_GREEN  = RGBColor(0x00, 0x6B, 0x40)
+BLUE_BOX    = RGBColor(0x0E, 0x1E, 0x30)  # template dk1 — navy boxes
+CODE_BG    = RGBColor(0x0E, 0x1E, 0x30)   # dark navy bg for code blocks
+ON_DARK    = RGBColor(0xFF, 0xFF, 0xFF)   # actual white — text on dark boxes/banners
+ON_CODE    = RGBColor(0x51, 0xE5, 0xFF)   # accent1 cyan — code text on dark CODE_BG
 
 # ── Syntax-highlight helpers ─────────────────────────────
 _BASH_LEXER = BashLexer(stripnl=False, stripall=False)
 _NS_A = 'http://schemas.openxmlformats.org/drawingml/2006/main'
 
+# Syntax highlight colors — render on dark CODE_BG (#0E1E30), stay bright
+_SH_GRAY   = RGBColor(0x7B, 0x8E, 0xA0)   # muted on navy
+_SH_WHITE  = RGBColor(0xE8, 0xEC, 0xF0)   # near-white
+_SH_LGRAY  = RGBColor(0xB0, 0xBC, 0xCC)   # light on navy
+_SH_GREEN  = RGBColor(0x54, 0xF0, 0xB2)   # accent5 — bright green
+_SH_YELLOW = RGBColor(0xF8, 0xDB, 0x5C)   # accent6 — gold
+_SH_ORANGE = RGBColor(0xFF, 0x5C, 0x00)   # accent4 — orange
+
 def _token_color(ttype, value=''):
-    if ttype in Comment:      return GRAY
+    if ttype in Comment:      return _SH_GRAY
     if ttype in Name.Builtin: return RGBColor(0x56, 0x9C, 0xD6)
-    if ttype in Name.Variable: return ORANGE
-    if ttype in String:       return YELLOW
+    if ttype in Name.Variable: return _SH_ORANGE
+    if ttype in String:       return _SH_YELLOW
     if ttype in Number:       return RGBColor(0xB5, 0xCE, 0xA8)
-    if ttype in Operator or ttype in Punctuation: return WHITE
-    if value.startswith('-'): return LIGHT_GRAY
-    return GREEN
+    if ttype in Operator or ttype in Punctuation: return _SH_WHITE
+    if value.startswith('-'): return _SH_LGRAY
+    return _SH_GREEN
 
 def _add_run(para_p, text, color, size_pt):
     if not text:
@@ -61,11 +71,39 @@ def _add_run(para_p, text, color, size_pt):
     t = _etree.SubElement(r, f'{{{_NS_A}}}t')
     t.text = text
 
-prs = Presentation()
-prs.slide_width  = Inches(13.333)
-prs.slide_height = Inches(7.5)
-W = prs.slide_width
-H = prs.slide_height
+import copy as _copy
+_tpl = Presentation('rm26-template.pptx')
+# Save slide XML from template slides we want to preserve
+_keep_first = _tpl.slides[0]  # slide 1
+_keep_pen = _tpl.slides[11]   # slide 12 (penultimate)
+_keep_last = _tpl.slides[12]  # slide 13 (last)
+
+prs = Presentation('rm26-template.pptx')
+# Store layout indices from the template copy (before deleting slides)
+_LAYOUT_FIRST = list(_tpl.slide_layouts).index(_keep_first.slide_layout)
+_LAYOUT_ENDING_PEN = list(_tpl.slide_layouts).index(_keep_pen.slide_layout)
+_LAYOUT_ENDING_LAST = list(_tpl.slide_layouts).index(_keep_last.slide_layout)
+
+# Delete ALL template slides — we'll re-add the ones we need
+_del_ns = '{http://schemas.openxmlformats.org/officeDocument/2006/relationships}'
+while len(prs.slides) > 0:
+    rId = prs.slides._sldIdLst[0].get(_del_ns + 'id')
+    prs.part.drop_rel(rId)
+    prs.slides._sldIdLst.remove(prs.slides._sldIdLst[0])
+
+# Re-add template slide 1 as the first slide
+_s1 = prs.slides.add_slide(prs.slide_layouts[_LAYOUT_FIRST])
+for shape in _keep_first.shapes:
+    _el = _copy.deepcopy(shape._element)
+    _s1.shapes._spTree.append(_el)
+W = prs.slide_width   # 10" (from template)
+H = prs.slide_height  # 5.625" (from template)
+# Scale factor: template is 10×5.625 vs original design at 13.333×7.5
+_SCALE = W / Inches(13.333)  # 0.75
+_LAYOUT_TITLE   = 14  # TITLE_1 — CENTER_TITLE + SUBTITLE (template slide 4)
+_LAYOUT_SECTION = 8   # ONE_COLUMN_TEXT_1_1 — TITLE + SUBTITLE + BODY (template slide 8)
+_LAYOUT_CONTENT = 14  # TITLE_1 — same as template slide 4
+_LAYOUT_BLANK   = 11  # BLANK_1_1 — minimal blank (fallback)
 
 # ── Helper functions ────────────────────────────────────
 def set_bg(slide, color):
@@ -80,7 +118,7 @@ def add_text(slide, left, top, width, height, text, size=18, color=WHITE, bold=F
     tf.word_wrap = True
     p = tf.paragraphs[0]
     p.text = text
-    p.font.size = Pt(size)
+    p.font.size = Pt(_spt(size))
     p.font.color.rgb = color
     p.font.bold = bold
     p.font.name = font_name
@@ -102,11 +140,11 @@ def add_multiline(slide, left, top, width, height, lines, size=18, color=WHITE, 
         else:
             p = tf.add_paragraph()
         p.text = txt
-        p.font.size = Pt(size)
+        p.font.size = Pt(_spt(size))
         p.font.color.rgb = clr
         p.font.bold = bld
         p.font.name = font_name
-        p.space_after = Pt(size * (line_spacing - 1))
+        p.space_after = Pt(_spt(size) * (line_spacing - 1))
     return txBox
 
 def add_code_block(slide, left, top, width, height, code_text, size=14):
@@ -117,10 +155,11 @@ def add_code_block(slide, left, top, width, height, code_text, size=14):
     shape.shadow.inherit = False
     tf = shape.text_frame
     tf.word_wrap = True
-    tf.margin_left = Pt(16)
-    tf.margin_top = Pt(12)
-    tf.margin_right = Pt(16)
-    tf.margin_bottom = Pt(12)
+    tf.margin_left = Pt(_spt(16))
+    tf.margin_top = Pt(_spt(12))
+    tf.margin_right = Pt(_spt(16))
+    tf.margin_bottom = Pt(_spt(12))
+    scaled_size = _spt(size)
     for i, line in enumerate(code_text.split("\n")):
         if i == 0:
             p = tf.paragraphs[0]
@@ -131,7 +170,7 @@ def add_code_block(slide, left, top, width, height, code_text, size=14):
         pPr.set('algn', 'l')
         tokens = [(tt, v.rstrip('\n')) for tt, v in lex(line, _BASH_LEXER) if v.strip('\n')]
         for ttype, value in tokens:
-            _add_run(p._p, value, _token_color(ttype, value), size)
+            _add_run(p._p, value, _token_color(ttype, value), scaled_size)
     return shape
 
 def add_accent_bar(slide, left, top, width, height):
@@ -142,39 +181,43 @@ def add_accent_bar(slide, left, top, width, height):
     return shape
 
 def add_demo_banner(slide):
-    shape = slide.shapes.add_shape(MSO_SHAPE.ROUNDED_RECTANGLE, Inches(9.5), Inches(0.4), Inches(3.2), Inches(0.55))
+    shape = slide.shapes.add_shape(MSO_SHAPE.ROUNDED_RECTANGLE, em(0.8), em(6.5), em(3.2), em(0.55))
     shape.fill.solid()
     shape.fill.fore_color.rgb = ORANGE
     shape.line.fill.background()
     tf = shape.text_frame
-    tf.margin_left = Pt(8)
-    tf.margin_top = Pt(4)
+    tf.margin_left = Pt(0)
+    tf.margin_top = Pt(0)
+    tf.margin_bottom = Pt(0)
+    tf.vertical_anchor = MSO_ANCHOR.MIDDLE
     p = tf.paragraphs[0]
     p.text = "⬤  LIVE DEMO"
-    p.font.size = Pt(20)
-    p.font.color.rgb = WHITE
+    p.font.size = Pt(_spt(20))
+    p.font.color.rgb = ON_DARK
     p.font.bold = True
     p.font.name = "Segoe UI"
     p.alignment = PP_ALIGN.CENTER
 
 def add_k8s_banner(slide):
-    shape = slide.shapes.add_shape(MSO_SHAPE.ROUNDED_RECTANGLE, Inches(9.5), Inches(0.4), Inches(3.2), Inches(0.55))
+    shape = slide.shapes.add_shape(MSO_SHAPE.ROUNDED_RECTANGLE, em(0.8), em(6.5), em(3.2), em(0.55))
     shape.fill.solid()
-    shape.fill.fore_color.rgb = RGBColor(0x32, 0x6C, 0xE5)  # Kubernetes blue
+    shape.fill.fore_color.rgb = RGBColor(0x1E, 0x66, 0xFA)  # template lt2 blue
     shape.line.fill.background()
     tf = shape.text_frame
-    tf.margin_left = Pt(8)
-    tf.margin_top = Pt(4)
+    tf.margin_left = Pt(0)
+    tf.margin_top = Pt(0)
+    tf.margin_bottom = Pt(0)
+    tf.vertical_anchor = MSO_ANCHOR.MIDDLE
     p = tf.paragraphs[0]
-    p.text = "☸  KUBERNETES"
-    p.font.size = Pt(20)
-    p.font.color.rgb = WHITE
+    p.text = "K8S"
+    p.font.size = Pt(_spt(20))
+    p.font.color.rgb = ON_DARK
     p.font.bold = True
     p.font.name = "Segoe UI"
     p.alignment = PP_ALIGN.CENTER
 
 def add_section_number(slide, number):
-    add_text(slide, Inches(0.8), Inches(0.35), Inches(1), Inches(0.6),
+    add_text(slide, em(0.8), em(0.35), em(1), em(0.6),
              f"{number:02d}", size=14, color=ORANGE, bold=True)
 
 def add_notes(slide, text):
@@ -182,22 +225,29 @@ def add_notes(slide, text):
     notes_slide.notes_text_frame.text = text
 
 def em(inches):
-    return Emu(int(inches * 914400))
+    return Emu(int(inches * 914400 * _SCALE))
 
-def _dbox(slide, left, top, w, h, text, bg, fg=WHITE, size=14, bold=False):
+def _spt(pt_val):
+    """Scale a font size for the template dimensions.
+    Uses a gentler scale (0.8) for small sizes to keep them readable."""
+    if pt_val <= 16:
+        return max(10, int(pt_val * 0.82))
+    return int(pt_val * _SCALE)
+
+def _dbox(slide, left, top, w, h, text, bg, fg=ON_DARK, size=14, bold=False):
     """Filled rectangle for diagram slides."""
     shape = slide.shapes.add_shape(MSO_SHAPE.RECTANGLE, em(left), em(top), em(w), em(h))
     shape.fill.solid()
     shape.fill.fore_color.rgb = bg
     shape.line.fill.background()
     tf = shape.text_frame
-    tf.margin_left = Pt(6)
-    tf.margin_top = Pt(4)
-    tf.margin_bottom = Pt(4)
+    tf.margin_left = Pt(_spt(6))
+    tf.margin_top = Pt(_spt(4))
+    tf.margin_bottom = Pt(_spt(4))
     tf.word_wrap = False
     p = tf.paragraphs[0]
     p.text = text
-    p.font.size = Pt(size)
+    p.font.size = Pt(_spt(size))
     p.font.color.rgb = fg
     p.font.bold = bold
     p.font.name = "Segoe UI"
@@ -209,16 +259,20 @@ def _dline(slide, x1, y1, x2, y2, color=GRAY):
     conn = slide.shapes.add_connector(1, em(x1), em(y1), em(x2), em(y2))
     conn.line.fill.solid()
     conn.line.fill.fore_color.rgb = color
-    conn.line.width = Pt(1.5)
+    conn.line.width = Pt(1)
     return conn
 
 def std_slide(title_text, section_num=None, is_demo=False, is_k8s=False):
-    slide = prs.slides.add_slide(prs.slide_layouts[6])  # blank
-    set_bg(slide, BG_DARK)
-    add_accent_bar(slide, em(0), em(0), em(13.333), em(0.06))
+    slide = prs.slides.add_slide(prs.slide_layouts[_LAYOUT_CONTENT])
+    # Remove placeholders to avoid labels/overlap with manual content
+    for ph in list(slide.placeholders):
+        if ph.placeholder_format.idx in (0, 1):
+            sp = ph._element
+            sp.getparent().remove(sp)
+    # Place title manually at the top
+    add_text(slide, em(0.8), em(0.55), em(11), em(0.8), title_text, size=32, color=WHITE, bold=True)
     if section_num is not None:
         add_section_number(slide, section_num)
-    add_text(slide, em(0.8), em(0.55), em(11), em(0.8), title_text, size=32, color=WHITE, bold=True)
     if is_demo:
         add_demo_banner(slide)
     elif is_k8s:
@@ -226,34 +280,62 @@ def std_slide(title_text, section_num=None, is_demo=False, is_k8s=False):
     return slide
 
 def section_slide(section_title, section_num, subtitle=""):
-    slide = prs.slides.add_slide(prs.slide_layouts[6])
-    set_bg(slide, BG_SECTION)
-    add_accent_bar(slide, em(0.8), em(3.2), em(2), em(0.08))
-    add_text(slide, em(0.8), em(1.8), em(11), em(1.2),
-             f"SECTION {section_num}", size=16, color=ORANGE, bold=True)
-    add_text(slide, em(0.8), em(2.3), em(11), em(1.2),
-             section_title, size=40, color=WHITE, bold=True)
-    if subtitle:
-        add_text(slide, em(0.8), em(3.6), em(11), em(1),
-                 subtitle, size=20, color=GRAY)
+    slide = prs.slides.add_slide(prs.slide_layouts[_LAYOUT_SECTION])
+    # PH 0 = TITLE
+    for ph in slide.placeholders:
+        if ph.placeholder_format.idx == 0:
+            ph.text = f"SECTION {section_num}"
+            break
+    # PH 1 = SUBTITLE
+    for ph in slide.placeholders:
+        if ph.placeholder_format.idx == 1:
+            ph.text = section_title
+            break
+    # PH 2 = BODY — use for subtitle text, clear bullet formatting
+    for ph in slide.placeholders:
+        if ph.placeholder_format.idx == 2:
+            ph.text = subtitle if subtitle else ""
+            for p in ph.text_frame.paragraphs:
+                pPr = p._p.get_or_add_pPr()
+                # Remove bullet by setting buNone
+                _buNone = _etree.SubElement(pPr, f'{{{_NS_A}}}buNone')
+            break
     return slide
 
 
+# Template slide 1 is already in the deck (kept from template).
+
 # ═══════════════════════════════════════════════════════
-#  SLIDE 1 — Title
+#  SLIDE — Cover (talk title)
 # ═══════════════════════════════════════════════════════
-s = prs.slides.add_slide(prs.slide_layouts[6])
-set_bg(s, BG_DARK)
-add_accent_bar(s, em(0), em(0), em(13.333), em(0.08))
-add_text(s, em(0.8), em(1.5), em(11.5), em(1.5),
-         "Etcd 101", size=60, color=WHITE, bold=True)
-add_text(s, em(0.8), em(2.8), em(11.5), em(1),
-         "The parts they don't teach you", size=36, color=ORANGE, bold=False)
-add_accent_bar(s, em(0.8), em(4.0), em(3), em(0.06))
-add_text(s, em(0.8), em(4.4), em(11.5), em(0.6),
-         "Codemotion 2026", size=20, color=GRAY)
-add_text(s, em(0.8), em(5.0), em(11.5), em(0.6),
-         "Nicola Racco  ·  Cloud Native Architect & CTO  ·  CoNDENSE.tech", size=18, color=LIGHT_GRAY)
+s = prs.slides.add_slide(prs.slide_layouts[_LAYOUT_TITLE])
+# etcd logo — centered behind all text (add first for z-order)
+_etcd_logo = s.shapes.add_picture('etcd-logo.png', em(4.5), em(0.8), em(4.3))
+# Set ~80% transparent so text stays readable
+_ns_p = 'http://schemas.openxmlformats.org/presentationml/2006/main'
+_blipFill = _etcd_logo._element.find(f'{{{_ns_p}}}blipFill')
+_blip = _blipFill.find(f'{{{_NS_A}}}blip')
+_alphaModFix = _etree.SubElement(_blip, f'{{{_NS_A}}}alphaModFix')
+_alphaModFix.set('amt', '20000')  # 20% opacity (80% transparent)
+# Move it to the back of the shape tree (before placeholders)
+_sp_tree = s.shapes._spTree
+_sp_tree.remove(_etcd_logo._element)
+_sp_tree.insert(2, _etcd_logo._element)
+# PH 0 = CENTER_TITLE — talk title
+for ph in s.placeholders:
+    if ph.placeholder_format.idx == 0:
+        ph.text = "Etcd 101"
+        break
+# PH 1 = SUBTITLE
+for ph in s.placeholders:
+    if ph.placeholder_format.idx == 1:
+        ph.text = "The parts they don't teach you"
+        break
+# Logo — top left
+s.shapes.add_picture('logo-black-16-9.png', em(0.4), em(0.3), em(1.3))
+# Speaker info — centered below subtitle
+add_text(s, em(0.45), em(5.2), em(12.4), em(0.5),
+         "Nicola Racco  ·  Cloud Native Architect & CTO", size=18, color=GRAY, align=PP_ALIGN.CENTER)
 add_notes(s, """Good morning everyone. My name is Nicola Racco, I'm Cloud Native Architect and CTO at CoNDENSE.tech.
 
 Last year I watched a 200-node Kubernetes cluster go completely read-only. Deployments frozen. Pods not scheduling. Every controller retrying in a loop. The root cause? etcd hit its 2 GB storage quota — because nobody had configured compaction. One number, one oversight, total outage.
@@ -267,12 +349,14 @@ Let's go.""")
 # ═══════════════════════════════════════════════════════
 #  SLIDE — The parts they teach you
 # ═══════════════════════════════════════════════════════
-s = prs.slides.add_slide(prs.slide_layouts[6])
-set_bg(s, BG_DARK)
-add_accent_bar(s, em(0), em(0), em(13.333), em(0.06))
-add_text(s, em(0.8), em(0.2), em(11), em(0.8),
+s = prs.slides.add_slide(prs.slide_layouts[_LAYOUT_CONTENT])
+for ph in list(s.placeholders):
+    if ph.placeholder_format.idx in (0, 1):
+        sp = ph._element
+        sp.getparent().remove(sp)
+add_text(s, em(0.8), em(0.55), em(11), em(0.5),
          "The parts they teach you", size=32, color=WHITE, bold=True)
-add_text(s, em(0.8), em(0.9), em(11), em(0.4),
+add_text(s, em(0.8), em(1.1), em(11), em(0.4),
          "a quick tour of the internet's etcd wisdom", size=16, color=GRAY)
 
 myths = [
@@ -323,22 +407,20 @@ add_multiline(s, em(0.8), em(1.6), em(7.5), em(5.0), [
 ], size=17, line_spacing=1.3)
 
 # Right: verdict box
-_v_bg = s.shapes.add_shape(MSO_SHAPE.RECTANGLE, em(9.0), em(1.5), em(4.1), em(5.1))
+_v_bg = s.shapes.add_shape(MSO_SHAPE.RECTANGLE, em(8.5), em(1.5), em(3.8), em(4.6))
 _v_bg.fill.solid()
-_v_bg.fill.fore_color.rgb = RGBColor(0x1A, 0x2A, 0x1A)
+_v_bg.fill.fore_color.rgb = BLUE_BOX
 _v_bg.line.fill.solid()
 _v_bg.line.fill.fore_color.rgb = ORANGE
-_v_bg.line.width = Pt(1.5)
+_v_bg.line.width = Pt(_spt(1.5))
 _v_bg.shadow.inherit = False
-add_text(s, em(9.2), em(1.8), em(3.7), em(0.5), "The answer:", size=14, color=GRAY)
-add_text(s, em(9.2), em(2.4), em(3.7), em(1.5), "No.", size=52, color=ORANGE, bold=True)
-add_multiline(s, em(9.2), em(4.1), em(3.7), em(2.4), [
-    ("Every kubeadm, EKS, GKE,", WHITE, False),
-    ("and AKS control plane runs etcd.", WHITE, False),
-    ("", WHITE, False),
-    ("Kine covers edge and dev.", GRAY, False),
-    ("Not production clusters.", GRAY, False),
-], size=16, line_spacing=1.3)
+add_text(s, em(8.7), em(1.7), em(3.4), em(0.4), "The answer:", size=13, color=ON_DARK)
+add_text(s, em(8.7), em(2.1), em(3.4), em(1.2), "No.", size=48, color=ORANGE, bold=True)
+add_multiline(s, em(8.7), em(3.5), em(3.4), em(2.4), [
+    ("Every kubeadm, EKS, GKE, and", ON_DARK, False),
+    ("AKS control plane runs etcd.", ON_DARK, False),
+    ("Kine covers edge and dev.", _SH_LGRAY, False),
+], size=14, line_spacing=1.2)
 add_notes(s, """I get this question every time. Let's address it up front.
 
 The Kubernetes steering committee has discussed making the storage backend pluggable. The core question isn't "is etcd bad" — it's "should Kubernetes be storage-backend-agnostic?"
@@ -371,7 +453,7 @@ add_multiline(s, em(0.8), em(1.6), em(6), em(5), [
     ("", WHITE, False),
     ("Used by: Kubernetes, Patroni, Vitess…", GRAY, False),
 ], size=17, line_spacing=1.15)
-add_code_block(s, em(7.2), em(1.6), em(5.3), em(3),
+add_code_block(s, em(7.0), em(1.6), em(5.5), em(3),
 """# The etcd data model
 $ etcdctl put /config/db "postgres"
 OK
@@ -398,16 +480,16 @@ These four primitives make etcd a natural fit for: distributed configuration, se
 #  SLIDE — Lab Setup: Install tools
 # ═══════════════════════════════════════════════════════
 s = std_slide("Lab Setup — Install tools (macOS)", section_num=0)
-add_multiline(s, em(0.8), em(1.6), em(5.5), em(2.5), [
+add_multiline(s, em(0.8), em(1.6), em(5.8), em(2.5), [
     ("No Kubernetes needed for this lab!", ORANGE, True),
     ("Just Docker Desktop and etcdctl", LIGHT_GRAY, False),
 ], size=20, line_spacing=1.5)
-add_code_block(s, em(0.8), em(3.2), em(11.5), em(1.5),
+add_code_block(s, em(0.8), em(3.0), em(11.5), em(1.5),
 """$ brew install etcd   # ships etcdctl — the etcd CLI""", size=14)
-add_multiline(s, em(0.8), em(5.0), em(3), em(0.5), [
+add_multiline(s, em(0.8), em(4.8), em(3), em(0.5), [
     ("Verify:", ORANGE, True),
 ], size=16)
-add_code_block(s, em(0.8), em(5.5), em(11.5), em(1.3),
+add_code_block(s, em(0.8), em(5.2), em(11.5), em(1.3),
 """$ etcdctl version   # API version: 3.x""", size=14)
 add_notes(s, """Before any theory, let's get our hands on a real cluster.
 
@@ -421,26 +503,26 @@ API version 3. That's all we need.""")
 #  SLIDE — Lab Setup: Docker Compose cluster
 # ═══════════════════════════════════════════════════════
 s = std_slide("Lab Setup — 3-node etcd cluster", section_num=0)
-add_code_block(s, em(0.8), em(1.5), em(6.3), em(5.2),
-"""# docker-compose.yaml (same block × 3)
+add_code_block(s, em(0.8), em(1.6), em(5.8), em(4.7),
+"""# docker-compose.yaml (×3 nodes)
 services:
   etcd1:
-    image: gcr.io/etcd-development/etcd:v3.6.8
+    image: gcr.io/.../etcd:v3.6.8
     command:
       - etcd
       - --name=etcd1
-      - --listen-client-urls=http://0.0.0.0:2379
-      - --advertise-client-urls=http://etcd1:2379
-      - --listen-peer-urls=http://0.0.0.0:2380
-      - --initial-advertise-peer-urls=http://etcd1:2380
-      - --initial-cluster=etcd1=http://etcd1:2380,
-                           etcd2=http://etcd2:2380,
-                           etcd3=http://etcd3:2380
+      - --listen-client-urls=
+          http://0.0.0.0:2379
+      - --advertise-client-urls=
+          http://etcd1:2379
+      - --initial-cluster=
+          etcd1=...:2380,
+          etcd2=...:2380,
+          etcd3=...:2380
       - --initial-cluster-state=new
     ports: ["2379:2379"]
-  etcd2: ...  # ports: ["2381:2379"]
-  etcd3: ...  # ports: ["2383:2379"]""", size=12)
-add_code_block(s, em(7.2), em(1.5), em(5.3), em(5.2),
+  etcd2/etcd3: same, different ports""", size=11)
+add_code_block(s, em(7.0), em(1.6), em(5.5), em(4.7),
 """# Start the cluster
 $ docker compose up -d
 
@@ -472,7 +554,7 @@ Three healthy. That was easy — plain HTTP, no auth. In production Kubernetes, 
 
 # Connecting to etcd in Kubernetes (contrast with lab)
 s = std_slide("Connecting to etcd in Kubernetes", section_num=0, is_k8s=True)
-add_multiline(s, em(0.8), em(1.6), em(5.8), em(5.0), [
+add_multiline(s, em(0.8), em(1.6), em(5.8), em(4.7), [
     ("Our lab: plain HTTP, no auth", GREEN, True),
     ("Production K8s: mTLS, distroless image", RED, True),
     ("", WHITE, False),
@@ -488,22 +570,21 @@ add_multiline(s, em(0.8), em(1.6), em(5.8), em(5.0), [
     ("Managed K8s (GKE, EKS, AKS):", GRAY, False),
     ("No direct access — control plane is opaque", GRAY, False),
 ], size=15, line_spacing=1.2)
-add_code_block(s, em(7.0), em(1.6), em(6.0), em(5.0),
+add_code_block(s, em(7.0), em(1.6), em(5.5), em(4.7),
 """# Option A: kubectl exec (no shell needed)
 $ kubectl -n kube-system exec \\
-    etcd-<control-plane-node> -- \\
-    etcdctl \\
-    --cacert=/etc/kubernetes/pki/etcd/ca.crt \\
-    --cert=/etc/kubernetes/pki/etcd/healthcheck-client.crt \\
-    --key=/etc/kubernetes/pki/etcd/healthcheck-client.key \\
-    endpoint health
+  etcd-<node> -- etcdctl \\
+  --cacert=/etc/kubernetes/pki/etcd/ca.crt \\
+  --cert=.../healthcheck-client.crt \\
+  --key=.../healthcheck-client.key \\
+  endpoint health
 
 # Option B: SSH to the control-plane node
-$ export ETCDCTL_CACERT=/etc/kubernetes/pki/etcd/ca.crt
-$ export ETCDCTL_CERT=/etc/kubernetes/pki/etcd/healthcheck-client.crt
-$ export ETCDCTL_KEY=/etc/kubernetes/pki/etcd/healthcheck-client.key
+$ export ETCDCTL_CACERT=.../ca.crt
+$ export ETCDCTL_CERT=.../healthcheck-client.crt
+$ export ETCDCTL_KEY=.../healthcheck-client.key
 $ export ETCDCTL_ENDPOINTS=https://127.0.0.1:2379
-$ etcdctl endpoint health""", size=12)
+$ etcdctl endpoint health""", size=11)
 add_notes(s, """Quick contrast. We just connected with plain HTTP. In production Kubernetes, etcd is locked down with mTLS.
 
 The image is distroless: no sh, no bash. kubectl exec -- sh returns "executable not found." Pass etcdctl directly.
@@ -526,13 +607,13 @@ add_code_block(s, em(0.8), em(1.6), em(11.5), em(2.5),
 | 127.0.0.1:2381 | ...              |  3.6.x  |  20 kB  |   false   |...
 | 127.0.0.1:2383 | ...              |  3.6.x  |  20 kB  |   false   |...
 +----------------+------------------+---------+---------+-----------+...""", size=13)
-add_code_block(s, em(0.8), em(4.4), em(11.5), em(2.4),
+add_code_block(s, em(0.8), em(4.2), em(11.5), em(2.2),
 """# While we talk theory, let's stress the cluster in the background:
 $ VALUE=$(head -c 256 /dev/urandom | base64)
-$ for i in $(seq 1 5000); do
+$ for i in $(seq 1 6000); do
     etcdctl put /demo/key "${VALUE}-${i}"
   done &
-# ↑ writing the same key 5,000 times — we'll check the result later""", size=13)
+# ↑ writing the same key 6,000 times — we'll check the result later""", size=13)
 add_notes(s, """etcdctl endpoint status with table output gives us a complete picture in one command.
 
 Endpoint, member ID, version, database size, who is the leader — and in the full output, the Raft term and Raft index.
@@ -543,16 +624,16 @@ The term starts at 1 and increments with every leader election. A rising term in
 
 Notice the DB SIZE column — about 20KB for a fresh cluster.
 
-Now launch the write loop in the background. We're going to write the same key 5,000 times with a ~256 byte value. By the time we reach the revision model slides, it'll be done and we can see what happened to the DB size.
+Now launch the write loop in the background. We're going to write the same key 6,000 times with a ~256 byte value. By the time we reach the revision model slides, it'll be done and we can see what happened to the DB size.
 
 [Run: VALUE=$(head -c 256 /dev/urandom | base64)]
-[Run: for i in $(seq 1 5000); do etcdctl put /demo/key "${VALUE}-${i}"; done &]
+[Run: for i in $(seq 1 6000); do etcdctl put /demo/key "${VALUE}-${i}"; done &]
 
 Let it run. While it runs, let me show you the four primitives you'll use throughout the talk.""")
 
 # Basic etcd commands
 s = std_slide("The basics: put, get, watch", section_num=0, is_demo=True)
-add_code_block(s, em(0.8), em(1.6), em(5.8), em(5.2),
+add_code_block(s, em(0.8), em(1.6), em(5.8), em(4.7),
 """# PUT — write a key
 $ etcdctl put /app/config '{"port":8080}'
 OK
@@ -568,7 +649,7 @@ $ etcdctl get /app/ --prefix --keys-only
 
 # DELETE
 $ etcdctl del /app/config""", size=13)
-add_code_block(s, em(7.0), em(1.6), em(5.9), em(5.2),
+add_code_block(s, em(7.0), em(1.6), em(5.5), em(4.7),
 """# WATCH — push notifications
 # Terminal 1:
 $ etcdctl watch /app/ --prefix
@@ -621,12 +702,12 @@ The same put, get, and prefix queries you just ran — that's exactly what kube-
 
 # Watch: K8s application
 s = std_slide("Watch: the controller engine", section_num=0, is_k8s=True)
-add_multiline(s, em(0.8), em(1.6), em(5), em(2), [
+add_multiline(s, em(0.8), em(1.6), em(5.8), em(2), [
     ("No polling!", ORANGE, True),
     ("Controllers receive push events", LIGHT_GRAY, False),
     ("via gRPC stream", LIGHT_GRAY, False),
 ], size=18, line_spacing=1.4)
-add_code_block(s, em(0.8), em(3.5), em(11.5), em(2.6),
+add_code_block(s, em(0.8), em(2.9), em(11.5), em(2.2),
 """# Terminal 1: watch
 $ etcdctl watch /registry/pods --prefix
 
@@ -635,11 +716,11 @@ $ kubectl run nginx --image=nginx
 
 # → The watch shows the PUT event in real time
 # This is exactly what kubelet does""", size=13)
-add_multiline(s, em(0.8), em(6.15), em(11.5), em(0.8), [
+add_multiline(s, em(0.8), em(5.2), em(11.5), em(0.8), [
     ("ErrCompacted:", YELLOW, True),
     ("If a watcher lags behind the compaction point, etcd closes the stream.", LIGHT_GRAY, False),
     ("The controller must re-list all keys and resume from the current revision.", LIGHT_GRAY, False),
-], size=13, line_spacing=1.15)
+], size=12, line_spacing=1.1)
 add_notes(s, """Every Kubernetes controller is an infinite loop that watches etcd and reconciles state. The scheduler watches /registry/pods for unscheduled pods. kubelet watches pods assigned to its node. They don't poll — they watch.
 
 This is the same watch primitive you just used. The difference: Kubernetes controllers watch /registry/ prefixes, and they rely on revision history to catch up after restarts.
@@ -650,7 +731,7 @@ Watch is the first coordination primitive. The second one is leases.""")
 
 # Lease: the etcd primitive
 s = std_slide("Leases: TTL-based key expiration", section_num=0, is_demo=True)
-add_multiline(s, em(0.8), em(1.6), em(5.8), em(5.0), [
+add_multiline(s, em(0.8), em(1.6), em(5.8), em(4.7), [
     ("What is a Lease?", ORANGE, True),
     ("A TTL handle that you attach keys to.", LIGHT_GRAY, False),
     ("When the lease expires → keys are deleted automatically.", LIGHT_GRAY, False),
@@ -666,7 +747,7 @@ add_multiline(s, em(0.8), em(1.6), em(5.8), em(5.0), [
     ("▸ Leader election", LIGHT_GRAY, False),
     ("▸ Service registration / discovery", LIGHT_GRAY, False),
 ], size=17, line_spacing=1.15)
-add_code_block(s, em(7.0), em(1.6), em(5.9), em(3.5),
+add_code_block(s, em(7.0), em(1.6), em(5.5), em(3.8),
 """# Grant a 10-second lease
 $ etcdctl lease grant 10
 lease 694d8257013fff05 granted with TTL(10s)
@@ -681,11 +762,11 @@ $ etcdctl lease keep-alive 694d8257013fff05
 # After TTL expires: key is gone
 $ etcdctl get /service/web1
 # (empty)""", size=12)
-add_multiline(s, em(7.0), em(5.3), em(5.9), em(1.2), [
+add_multiline(s, em(7.0), em(5.5), em(5.5), em(0.8), [
     ("Key insight:", ORANGE, True),
     ("Every renewal is an etcd write.", YELLOW, False),
     ("It goes through Raft. It fsyncs to WAL.", GRAY, False),
-], size=15, line_spacing=1.2)
+], size=14, line_spacing=1.1)
 add_notes(s, """The second coordination primitive: Leases.
 
 [Run: etcdctl lease grant 10]
@@ -709,19 +790,19 @@ add_multiline(s, em(0.8), em(1.6), em(5.8), em(3.5), [
     ("▸ Lease = TTL-based lock", ORANGE, False),
     ("▸ If the leader doesn't renew → lease expires → new leader", LIGHT_GRAY, False),
     ("▸ Namespace: kube-system / Object: Lease", LIGHT_GRAY, False),
-], size=18, line_spacing=1.3)
+], size=17, line_spacing=1.25)
 # Callout: the lease-fsync connection
-_lb = s.shapes.add_shape(MSO_SHAPE.RECTANGLE, em(0.8), em(5.3), em(11.5), em(1.4))
+_lb = s.shapes.add_shape(MSO_SHAPE.RECTANGLE, em(0.8), em(4.8), em(11.5), em(1.3))
 _lb.fill.solid()
-_lb.fill.fore_color.rgb = RGBColor(0x2A, 0x0A, 0x00)
+_lb.fill.fore_color.rgb = BLUE_BOX
 _lb.line.fill.solid()
-_lb.line.fill.fore_color.rgb = RED
-_lb.line.width = Pt(2)
-add_multiline(s, em(1.0), em(5.4), em(11.1), em(1.2), [
-    ("Slow disk → lease renewal delayed → scheduler loses leadership", YELLOW, True),
-    ("→ spurious control plane re-election — caused by a disk, not a bug", YELLOW, False),
-    ("etcd performance affects every layer above it.", WHITE, True),
-], size=16, line_spacing=1.25)
+_lb.line.fill.fore_color.rgb = ORANGE
+_lb.line.width = Pt(_spt(2))
+add_multiline(s, em(1.0), em(4.9), em(11.1), em(1.1), [
+    ("Slow disk → lease renewal delayed → scheduler loses leadership", ON_DARK, True),
+    ("→ spurious control plane re-election — caused by a disk, not a bug", ON_DARK, False),
+    ("etcd performance affects every layer above it.", ORANGE, True),
+], size=14, line_spacing=1.15)
 add_notes(s, """Same primitive, applied to Kubernetes. kube-scheduler and kube-controller-manager use etcd leases for leader election. The active replica renews every 2 seconds. If it can't renew within 10 seconds, it releases leadership.
 
 That renewal is an etcd write — Raft, fsync, the whole path. Slow disk means slow renewals. Slow enough, and the scheduler loses its lease even though it's perfectly healthy.
@@ -742,7 +823,7 @@ Let's open the box.""")
 
 # Architecture
 s = std_slide("etcd Architecture", section_num=1)
-add_multiline(s, em(0.8), em(1.6), em(5.5), em(5), [
+add_multiline(s, em(0.8), em(1.6), em(5.8), em(5), [
     ("Log replicated with Raft consensus", WHITE, True),
     ("", WHITE, False),
     ("▸ Write-Ahead Log (WAL)", LIGHT_GRAY, False),
@@ -756,34 +837,37 @@ add_multiline(s, em(0.8), em(1.6), em(5.5), em(5), [
 ], size=18, line_spacing=1.2)
 # ── Diagram: etcd Architecture (right column) ──
 # Client at top
-_dbox(s, 8.55, 1.70, 2.4, 0.58, "CLIENT", BLUE_BOX, WHITE, size=12, bold=True)
-_dline(s, 9.75, 2.28, 9.75, 2.62, ORANGE)
-add_text(s, em(9.82), em(2.27), em(0.5), em(0.32), "①", size=10, color=ORANGE, bold=True)
+_dbox(s, 8.55, 1.55, 2.4, 0.52, "CLIENT", BLUE_BOX, ON_DARK, size=12, bold=True)
+_a0 = _dline(s, 9.75, 2.07, 9.75, 2.72, ORANGE)
+_a0.line.width = Pt(1)
+add_text(s, em(9.82), em(2.20), em(0.5), em(0.32), "①", size=10, color=ORANGE, bold=True)
 
 # Leader outline (drawn first so sub-boxes layer on top)
-_arch_ldr = s.shapes.add_shape(MSO_SHAPE.RECTANGLE, em(7.35), em(2.62), em(4.80), em(2.58))
+_arch_ldr = s.shapes.add_shape(MSO_SHAPE.RECTANGLE, em(7.35), em(2.72), em(4.80), em(2.48))
 _arch_ldr.fill.solid()
 _arch_ldr.fill.fore_color.rgb = RGBColor(0x0D, 0x16, 0x28)
 _arch_ldr.line.fill.solid()
 _arch_ldr.line.fill.fore_color.rgb = ORANGE
-_arch_ldr.line.width = Pt(2)
-add_text(s, em(7.45), em(2.70), em(4.60), em(0.38), "LEADER", size=12, color=ORANGE, bold=True, align=PP_ALIGN.CENTER)
+_arch_ldr.line.width = Pt(_spt(2))
+add_text(s, em(7.45), em(2.80), em(4.60), em(0.38), "LEADER", size=12, color=ORANGE, bold=True, align=PP_ALIGN.CENTER)
 
 # Leader internals
-_dbox(s, 7.60, 3.15, 4.30, 0.52, "WAL  (fdatasync)", DARK_ORANGE, WHITE, size=11)
-_dbox(s, 7.60, 3.82, 4.30, 0.52, "BoltDB  (B+ tree)", DARK_GREEN, GREEN, size=11)
-_dbox(s, 7.60, 4.49, 4.30, 0.52, "In-Memory Index", RGBColor(0x22, 0x22, 0x44), LIGHT_GRAY, size=11)
+_dbox(s, 7.60, 3.22, 4.30, 0.50, "WAL  (fdatasync)", DARK_ORANGE, ON_DARK, size=11)
+_dbox(s, 7.60, 3.82, 4.30, 0.50, "BoltDB  (B+ tree)", DARK_GREEN, ON_CODE, size=11)
+_dbox(s, 7.60, 4.42, 4.30, 0.50, "In-Memory Index", BLUE_BOX, ON_DARK, size=11)
 
-# Raft replication label
-add_text(s, em(7.40), em(5.27), em(4.70), em(0.32), "Raft replication ↓", size=11, color=YELLOW, align=PP_ALIGN.CENTER)
+# Raft replication label (drawn BEFORE arrows so it's behind them, with bg)
+add_text(s, em(7.40), em(5.20), em(4.70), em(0.35), "Raft replication ↓", size=11, color=ORANGE, bold=True, align=PP_ALIGN.CENTER)
+
+# Leader → followers arrows (start below the label)
+_al = _dline(s, 9.75, 5.52, 8.40, 5.85, ORANGE)
+_al.line.width = Pt(1)
+_ar = _dline(s, 9.75, 5.52, 11.10, 5.85, ORANGE)
+_ar.line.width = Pt(1)
 
 # Follower nodes
-_dbox(s, 7.35, 5.62, 2.10, 0.50, "FOLLOWER A", BLUE_BOX, WHITE, size=11, bold=True)
-_dbox(s, 10.05, 5.62, 2.10, 0.50, "FOLLOWER B", BLUE_BOX, WHITE, size=11, bold=True)
-
-# Leader → followers arrows
-_dline(s, 9.75, 5.20, 8.40, 5.62, YELLOW)
-_dline(s, 9.75, 5.20, 11.10, 5.62, YELLOW)
+_dbox(s, 7.35, 5.85, 2.10, 0.50, "FOLLOWER A", BLUE_BOX, ON_DARK, size=11, bold=True)
+_dbox(s, 10.05, 5.85, 2.10, 0.50, "FOLLOWER B", BLUE_BOX, ON_DARK, size=11, bold=True)
 add_notes(s, """Three layers. Each one will get its own slide — for now let's just name them and understand the relationship.
 
 The WAL is durability: writes go here first, before anything else. BoltDB is persistence: the actual stored data. The in-memory index is speed: fast key lookups without hitting the disk on every read.
@@ -814,7 +898,7 @@ The consistency guarantee — no two leaders in the same term — is what gives 
 
 # BoltDB in 60 seconds
 s = std_slide("BoltDB in 60 seconds", section_num=1)
-add_multiline(s, em(0.8), em(1.6), em(6.5), em(5), [
+add_multiline(s, em(0.8), em(1.6), em(5.8), em(5), [
     ("Embedded B+ tree", ORANGE, True),
     ("Pure Go · no external process · single file on disk", LIGHT_GRAY, False),
     ("Backup etcd = copy this file", GRAY, False),
@@ -830,7 +914,7 @@ add_multiline(s, em(0.8), em(1.6), em(6.5), em(5), [
     ("Buckets", ORANGE, True),
     ("Namespaces for keys · etcd uses separate buckets for keys, revisions, leases", LIGHT_GRAY, False),
 ], size=17, line_spacing=1.2)
-add_code_block(s, em(7.4), em(1.6), em(5.1), em(2.8),
+add_code_block(s, em(7.0), em(1.6), em(5.5), em(2.8),
 """# The db file on disk
 /var/lib/etcd/member/snap/db
 
@@ -864,24 +948,27 @@ add_multiline(s, em(0.8), em(1.6), em(5.8), em(5.0), [
     ("the last fully consistent state.", LIGHT_GRAY, False),
     ("No corruption. No recovery needed.", GREEN, False),
 ], size=17, line_spacing=1.2)
-add_multiline(s, em(7.2), em(1.6), em(5.5), em(3.0), [
+add_multiline(s, em(7.0), em(1.6), em(5.5), em(3.0), [
     ("Why this matters for operations:", ORANGE, True),
     ("", WHITE, False),
-    ("≥ 3 fsyncs per write:", WHITE, True),
-    ("  1. WAL fdatasync", LIGHT_GRAY, False),
-    ("  2. BoltDB data pages fdatasync", LIGHT_GRAY, False),
-    ("  3. BoltDB meta page fsync", YELLOW, False),
+    ("The write hot path:", WHITE, True),
+    ("  WAL fdatasync  ← 1 fsync per write", YELLOW, False),
     ("", WHITE, False),
-    ("Every fsync hits the disk.", LIGHT_GRAY, False),
-    ("Disk latency = etcd latency.", RED, True),
+    ("BoltDB commits in batches (~100ms):", WHITE, True),
+    ("  data pages fdatasync + meta page fsync", LIGHT_GRAY, False),
+    ("  amortized across many writes", GRAY, False),
+    ("", WHITE, False),
+    ("WAL fsync latency = etcd write latency.", RED, True),
 ], size=17, line_spacing=1.2)
 add_notes(s, """Meta pages are how BoltDB achieves crash safety without a separate recovery log.
 
 The db file has two meta pages — page 0 and page 1 — each containing a pointer to the root of the B+ tree, the freelist location, and the current transaction ID. On every commit, BoltDB writes to whichever meta page wasn't used last.
 
-The two-phase commit: first, write all dirty data pages and fdatasync. Second, write the new meta page and fsync. That second fsync is the commit point. If the process crashes between the two, the previous meta page still points to a fully consistent state. No WAL replay, no recovery procedure — just use the other meta page.
+The two-phase commit: first, write all dirty data pages and fdatasync. Second, write the new meta page and fsync. That second fsync is the commit point. If the process crashes between the two, the previous meta page still points to a fully consistent state.
 
-This is why etcd does ≥ 3 fsyncs per write: one for WAL, one for BoltDB data pages, one for BoltDB meta page. Each one hits the disk. This is the direct connection between disk latency and etcd performance that we'll explore in Section 3.
+Important nuance: BoltDB does NOT fsync on every individual write. It batches commits on a configurable interval (--backend-batch-interval, default ~100ms). When a batch commits, BoltDB does its two-phase commit. This is what backend_commit_duration_seconds tracks.
+
+So per individual write, the hot path is 1 fsync: the WAL fdatasync. The backend fsyncs are amortized across many writes in a batch. This is why wal_fsync_duration_seconds is THE metric — it's the per-write latency bottleneck.
 
 Now let me show you how BoltDB actually stores etcd's data — because it's not what most people expect.""")
 
@@ -902,11 +989,11 @@ add_multiline(s, em(0.8), em(1.6), em(5.8), em(5.2), [
     ("", WHITE, False),
 ], size=17, line_spacing=1.2)
 # ── Small diagram: two-step lookup ──
-_dbox(s, 7.2, 1.8, 2.5, 0.55, "GET /mykey", BLUE_BOX, WHITE, size=12, bold=True)
+_dbox(s, 7.2, 1.8, 2.5, 0.55, "GET /mykey", BLUE_BOX, ON_DARK, size=12, bold=True)
 _dline(s, 8.45, 2.35, 8.45, 2.85, ORANGE)
-_dbox(s, 7.2, 2.85, 2.5, 0.75, "In-memory index\n/mykey → rev 102", RGBColor(0x1A, 0x3A, 0x1A), GREEN, size=11)
+_dbox(s, 7.2, 2.85, 2.5, 0.75, "In-memory index\n/mykey → rev 102", RGBColor(0x1A, 0x3A, 0x1A), ON_CODE, size=11)
 _dline(s, 8.45, 3.60, 8.45, 4.10, ORANGE)
-_dbox(s, 7.2, 4.10, 2.5, 0.75, "BoltDB\nrev 102 → value", DARK_GREEN, GREEN, size=11)
+_dbox(s, 7.2, 4.10, 2.5, 0.75, "BoltDB\nrev 102 → value", DARK_GREEN, ON_CODE, size=11)
 add_text(s, em(9.85), em(3.15), em(2.8), em(0.4), "→  rev 102", size=12, color=ORANGE)
 add_notes(s, """This is the insight that resolves the architecture.
 
@@ -920,23 +1007,22 @@ This revision-based layout has some important consequences for how etcd behaves 
 #  SLIDE — The in-memory index
 # ═══════════════════════════════════════════════════════
 s = std_slide("The in-memory index (treeIndex)", section_num=1)
-add_multiline(s, em(0.8), em(1.6), em(5.8), em(5.2), [
+add_multiline(s, em(0.8), em(1.6), em(5.8), em(4.7), [
     ("What it is", ORANGE, True),
     ("A B-tree living entirely in RAM", LIGHT_GRAY, False),
-    ("Maps every key name → full revision history", LIGHT_GRAY, False),
-    ("Rebuilt by scanning BoltDB on every etcd startup", GRAY, False),
+    ("Maps key name → full revision history", LIGHT_GRAY, False),
+    ("Rebuilt by scanning BoltDB on startup", GRAY, False),
     ("", WHITE, False),
     ("What it enables", ORANGE, True),
-    ("▸ Fast key-name lookups without scanning BoltDB", LIGHT_GRAY, False),
-    ("▸ Efficient prefix queries: all /registry/ keys in one range scan", LIGHT_GRAY, False),
-    ("▸ Historical reads: 'give me /mykey at revision 50'", LIGHT_GRAY, False),
-    ("▸ Watch: 'stream all changes to /mykey since revision 80'", LIGHT_GRAY, False),
+    ("▸ Fast key lookups without scanning BoltDB", LIGHT_GRAY, False),
+    ("▸ Prefix queries (all /registry/ keys)", LIGHT_GRAY, False),
+    ("▸ Historical reads and Watch streams", LIGHT_GRAY, False),
     ("", WHITE, False),
     ("Operational implication", ORANGE, True),
-    ("Index lives in process memory — size grows with number of keys", LIGHT_GRAY, False),
-    ("Not persisted directly; WAL replay is the recovery path", GRAY, False),
+    ("Lives in process memory — grows with key count", LIGHT_GRAY, False),
+    ("Not persisted; rebuilt from BoltDB on restart", GRAY, False),
 ], size=16, line_spacing=1.15)
-add_code_block(s, em(7.0), em(1.6), em(5.8), em(3.2),
+add_code_block(s, em(7.0), em(1.6), em(5.5), em(3.2),
 """# The fields exposed via etcdctl get -w json
 $ etcdctl get /mykey -w json | jq .kvs[0]
 {
@@ -961,7 +1047,7 @@ Now let's see how this connects to the revision model.""")
 # ═══════════════════════════════════════════════════════
 #  SECTION 2 — Revisions and Compaction
 # ═══════════════════════════════════════════════════════
-s = section_slide("Revisions and Compaction", 2, "The problem nobody explains to you")
+s = section_slide("Revisions and Compaction", 2, "The problem nobody explains")
 add_notes(s, """Section 2: Revisions and Compaction.
 
 This is the section where most etcd production incidents originate. The 2GB alarm that makes a Kubernetes cluster stop accepting changes. The etcd that grows silently until it refuses all writes.
@@ -970,7 +1056,7 @@ The root cause is always the same: not understanding how etcd actually stores da
 
 # Revision model
 s = std_slide("The revision model", section_num=2)
-add_multiline(s, em(0.8), em(1.6), em(5.5), em(5), [
+add_multiline(s, em(0.8), em(1.6), em(5.8), em(5), [
     ("Every write → global revision +1", ORANGE, True),
     ("", WHITE, False),
     ("etcd is an MVCC store:", WHITE, False),
@@ -992,7 +1078,7 @@ _rev_bdb.fill.solid()
 _rev_bdb.fill.fore_color.rgb = CODE_BG
 _rev_bdb.line.fill.solid()
 _rev_bdb.line.fill.fore_color.rgb = ORANGE
-_rev_bdb.line.width = Pt(2)
+_rev_bdb.line.width = Pt(_spt(2))
 add_text(s, em(7.15), em(1.87), em(5.10), em(0.40), "BoltDB  —  /mykey", size=12, color=ORANGE, bold=True, align=PP_ALIGN.CENTER)
 
 # Revision rows
@@ -1001,10 +1087,10 @@ _dbox(s, 7.30, 3.06, 4.80, 0.60, "rev 101     \"v2\"", _OLD_BG, GRAY, size=12)
 
 # Compaction boundary line
 _cl = _dline(s, 6.90, 3.78, 12.50, 3.78, YELLOW)
-_cl.line.width = Pt(2.5)
+_cl.line.width = Pt(_spt(2.5))
 
 # Current revision row — centered between the compaction line and the container bottom
-_dbox(s, 7.30, 4.00, 4.80, 0.60, "rev 102     \"v3\"   ★", DARK_GREEN, GREEN, size=12)
+_dbox(s, 7.30, 4.00, 4.80, 0.60, "rev 102     \"v3\"   ★", DARK_GREEN, ON_CODE, size=12)
 
 # Annotations below
 add_multiline(s, em(7.10), em(5.00), em(5.20), em(1.50), [
@@ -1025,25 +1111,25 @@ In Kubernetes that means hundreds of controllers writing status updates, annotat
 # Demo: DB growth
 s = std_slide("Watch the DB grow", section_num=2, is_demo=True)
 add_code_block(s, em(0.8), em(1.6), em(11.5), em(4.5),
-"""# Remember: we launched 5,000 writes at the start
+"""# Remember: we launched 6,000 writes at the start
 # Same key, ~256-byte value, every write = new revision
 
 # Before (fresh cluster):  20 KB
 
 # Now:
 $ etcdctl endpoint status --write-out=json | jq '.[] | .Status.dbSize'
-2392064   # ~2.3 MB for ONE key!
+2883584   # ~2.8 MB for ONE key!
 
 # Only ONE key exists:
 $ etcdctl get /demo/key --count-only
 1
 
-# But 5,000 revisions are all retained""", size=13)
+# But 6,000 revisions are all retained""", size=13)
 add_notes(s, """Remember the write loop we launched at the start? Let's see what it did.
 
 [Run: etcdctl endpoint status --write-out=json | jq '.[] | .Status.dbSize']
 
-Two point three megabytes. For one key. Five thousand revisions, all retained.
+Two point eight megabytes. For one key. Five thousand revisions, all retained.
 
 [Run: etcdctl get /demo/key --count-only — shows "1", confirming a single key]
 
@@ -1051,12 +1137,12 @@ This is MVCC in action. Every write increments a global revision counter. etcd k
 
 Scale that to production: hundreds of objects reconciled per second, indefinitely. Without compaction, etcd grows until it hits its quota. That quota is 2 GB by default.
 
-We're at 2.3 MB. Our lab quota is 3 MB. What happens if we keep writing?""")
+We're at 2.8 MB. Our lab quota is 3 MB. What happens if we keep writing?""")
 
 
 # Real scenario: 2GB limit
 s = std_slide("Real scenario: the 2 GB limit", section_num=2, is_demo=True)
-add_multiline(s, em(0.8), em(1.6), em(5.8), em(5.2), [
+add_multiline(s, em(0.8), em(1.6), em(5.8), em(4.7), [
     ("--quota-backend-bytes", ORANGE, True),
     ("Default: 2 GB  |  This demo: 3 MB", GRAY, False),
     ("", WHITE, False),
@@ -1069,11 +1155,11 @@ add_multiline(s, em(0.8), em(1.6), em(5.8), em(5.2), [
     ("Recovery:", ORANGE, True),
     ("compact → defrag → alarm disarm", LIGHT_GRAY, False),
 ], size=17, line_spacing=1.25)
-add_code_block(s, em(6.9), em(1.6), em(5.9), em(5.2),
-"""# quota: 3 MB — DB currently at ~2.3 MB
+add_code_block(s, em(6.9), em(1.6), em(5.9), em(4.8),
+"""# quota: 3 MB — DB currently at ~2.8 MB
 # VALUE still set — keep writing...
 
-$ for i in $(seq 5001 7000); do
+$ for i in $(seq 6001 8000); do
     etcdctl put /demo/key "${VALUE}-${i}"
   done
 # Error: mvcc: database space exceeded
@@ -1087,9 +1173,9 @@ $ etcdctl put /demo/key "blocked"
 # Error: mvcc: database space exceeded""", size=12)
 add_notes(s, """This is not hypothetical. It has brought down production clusters.
 
-We're at 2.3 MB with a 3 MB quota — same failure mode as production, just reachable in seconds instead of weeks. VALUE is still set from the previous demo.
+We're at 2.8 MB with a 3 MB quota — same failure mode as production, just reachable in seconds instead of weeks. VALUE is still set from the previous demo.
 
-[Continue the for loop from seq 5001 — it will error partway through with "mvcc: database space exceeded"]
+[Continue the for loop from seq 6001 — it will error partway through with "mvcc: database space exceeded"]
 
 That error is what every client sees the moment the quota is hit. Not a graceful degradation — an immediate hard stop on all writes.
 
@@ -1101,7 +1187,7 @@ Now let's recover.""")
 
 # Compaction + Defrag
 s = std_slide("Compaction ≠ Defragmentation", section_num=2, is_demo=True)
-add_multiline(s, em(0.8), em(1.6), em(5.5), em(3.2), [
+add_multiline(s, em(0.8), em(1.6), em(5.8), em(3.2), [
     ("Compaction", ORANGE, True),
     ("Removes old revisions from the logical DB", LIGHT_GRAY, False),
     ("BUT does not free disk space", RED, True),
@@ -1114,7 +1200,7 @@ add_multiline(s, em(0.8), em(1.6), em(5.5), em(3.2), [
     ("--auto-compaction-mode=periodic", GREEN, False),
     ("--auto-compaction-retention=5m", GREEN, False),
 ], size=17, line_spacing=1.2)
-add_code_block(s, em(7), em(1.6), em(5.5), em(5.0),
+add_code_block(s, em(7), em(1.6), em(5.5), em(4.7),
 """# 1. Compact up to current revision
 $ REV=$(etcdctl endpoint status \\
   --write-out=json | \\
@@ -1152,13 +1238,13 @@ We fixed the symptom. But who handles this in production?""")
 
 # How K8s handles compaction and defrag (immediate payoff)
 s = std_slide("Compaction and defrag in K8s", section_num=2, is_k8s=True)
-add_multiline(s, em(0.8), em(1.6), em(11.5), em(5.0), [
+add_multiline(s, em(0.8), em(1.6), em(11.5), em(4.7), [
     ("Compaction: automatic  ✓", GREEN, True),
     ("kube-apiserver calls compact() every 5 min", LIGHT_GRAY, False),
     ("Flag: --etcd-compaction-interval", GREEN, False),
     ("", WHITE, False),
     ("Defragmentation: NOT automatic  ✕", RED, True),
-    ("Nobody does it for you — not even managed K8s (verify!)", LIGHT_GRAY, False),
+    ("Nobody does it for you.", LIGHT_GRAY, False),
     ("Automate it: github.com/ahrtr/etcd-defrag", ORANGE, False),
     ("", WHITE, False),
     ("Safe defrag order: followers first, leader last", YELLOW, False),
@@ -1188,7 +1274,7 @@ add_multiline(s, em(0.8), em(1.6), em(11), em(1.5), [
 ], size=20, line_spacing=1.2)
 # ── Diagram: Full write path (full width) ──
 # CLIENT
-_dbox(s, 0.90, 3.70, 1.60, 0.75, "CLIENT", BLUE_BOX, WHITE, size=12, bold=True)
+_dbox(s, 0.90, 3.70, 1.60, 0.75, "CLIENT", BLUE_BOX, ON_DARK, size=12, bold=True)
 
 # ① arrow: client → leader
 _dline(s, 2.50, 4.075, 3.15, 4.075, ORANGE)
@@ -1200,22 +1286,22 @@ _wp_ldr.fill.solid()
 _wp_ldr.fill.fore_color.rgb = RGBColor(0x0D, 0x16, 0x28)
 _wp_ldr.line.fill.solid()
 _wp_ldr.line.fill.fore_color.rgb = ORANGE
-_wp_ldr.line.width = Pt(2)
+_wp_ldr.line.width = Pt(_spt(2))
 add_text(s, em(3.25), em(2.72), em(4.40), em(0.40), "LEADER", size=13, color=ORANGE, bold=True, align=PP_ALIGN.CENTER)
 
 # WAL sub-box
-_dbox(s, 3.40, 3.20, 4.10, 0.65, "② WAL  —  fdatasync", DARK_ORANGE, WHITE, size=12)
+_dbox(s, 3.40, 3.20, 4.10, 0.65, "② WAL  —  fdatasync", DARK_ORANGE, ON_DARK, size=12)
 
 # Raft zone labels (inside leader, middle)
 add_text(s, em(3.45), em(4.02), em(3.80), em(0.40), "③  Raft   →", size=13, color=YELLOW, bold=True)
 add_text(s, em(3.45), em(4.50), em(3.80), em(0.40), "④  ← majority ack", size=12, color=GRAY)
 
 # BoltDB sub-box
-_dbox(s, 3.40, 5.02, 4.10, 0.65, "⑤ BoltDB  —  commit", DARK_GREEN, GREEN, size=12)
+_dbox(s, 3.40, 5.02, 4.10, 0.65, "⑤ BoltDB  —  commit", DARK_GREEN, ON_CODE, size=12)
 
 # FOLLOWERS
-_dbox(s, 9.00, 3.20, 2.90, 0.72, "FOLLOWER A", BLUE_BOX, WHITE, size=12, bold=True)
-_dbox(s, 9.00, 5.02, 2.90, 0.72, "FOLLOWER B", BLUE_BOX, WHITE, size=12, bold=True)
+_dbox(s, 9.00, 3.20, 2.90, 0.72, "FOLLOWER A", BLUE_BOX, ON_DARK, size=12, bold=True)
+_dbox(s, 9.00, 5.02, 2.90, 0.72, "FOLLOWER B", BLUE_BOX, ON_DARK, size=12, bold=True)
 
 # ③ Raft arrows: leader right → followers
 _dline(s, 7.75, 4.075, 9.00, 3.56, YELLOW)
@@ -1223,69 +1309,83 @@ _dline(s, 7.75, 4.075, 9.00, 5.38, YELLOW)
 
 # Bottom insight
 add_multiline(s, em(0.80), em(6.25), em(11.50), em(0.55), [
-    ("≥ 3 fsyncs per write: ② WAL fdatasync + ⑤ BoltDB commit (data pages) + meta page  —  disk latency is paid EVERY time", YELLOW, True),
+    ("Hot path: 1 WAL fdatasync per write  ·  BoltDB commits in batches (~100ms)  —  WAL latency IS your write latency", YELLOW, True),
 ], size=13, line_spacing=1.2)
-add_notes(s, """Let's trace a single write, step by step. Count the disk operations.
+add_notes(s, """Let's trace a single write, step by step.
 
 The client sends the request to the leader. If it hits a follower, the follower proxies it.
 
-The leader appends the entry to the WAL and calls fdatasync. Blocking. It waits for the OS to confirm the data is physically on the storage device — not in the page cache, not in a buffer. On disk.
+The leader appends the entry to the WAL and calls fdatasync. Blocking. It waits for the OS to confirm the data is on disk — not in the page cache, not in a buffer.
 
 While waiting, the leader sends the same entry to all followers in parallel.
 
 Once a majority have written the entry to their own WALs and acknowledged, the entry is committed.
 
-The committed entry is applied to BoltDB. BoltDB writes its pages and calls its own fsync.
+The committed entry is applied to BoltDB. But BoltDB does NOT fsync per write — it batches commits on a configurable interval (--backend-batch-interval, default ~100ms). When the batch commits, BoltDB does its two-phase commit: data pages fdatasync + meta page fsync. This is what backend_commit_duration_seconds tracks.
 
-Count: at least 3 syncs per write. WAL fdatasync on step two (1 sync). BoltDB commit on step five is actually two syncs: one fdatasync for the dirty data pages, then one fsync for the meta page — bbolt's two-phase commit. Disk latency is paid at least 3 times on every single write.
+So per individual write, the hot path is 1 fsync: the WAL fdatasync. The BoltDB fsyncs are amortized across the batch. This is why wal_fsync_duration_seconds is THE metric to watch.
 
-If your P99 fsync is 50ms, your P99 write latency is at least 150ms. If that 50ms stretches to 500ms, the leader misses its heartbeat window and followers call an election.""")
+If your P99 WAL fsync is 50ms, your P99 write latency is at least 50ms. If it stretches to 500ms, the leader misses its heartbeat window and followers call an election.""")
 
 # Benchmark
 s = std_slide("Benchmark and disk health", section_num=3, is_demo=True)
-add_code_block(s, em(0.8), em(1.6), em(5.8), em(5.2),
-"""# Benchmark write throughput + tail latency
+add_code_block(s, em(0.8), em(1.6), em(5.8), em(4.7),
+"""# 1. Purpose-built WAL fsync benchmark
+$ docker run --volume /var/lib/etcd:/var/lib/etcd:Z \\
+    quay.io/openshift-scale/etcd-perf
+# Tests actual fsync latency, not throughput
+
+# 2. etcd's built-in perf check
 $ etcdctl check perf --load="s"
 PASS: Throughput is 150 writes/s
 PASS: Slowest request took 0.05s
 
-# What a degraded cluster looks like:
-# FAIL: Throughput is 12 writes/s
-# FAIL: Slowest request took 1.23s
-
-# Quick fsync proxy — run on any live cluster:
+# 3. Quick fsync probe (run anywhere)
 $ time etcdctl put /test "probe"
-real    0m0.008s   # < 10ms = healthy
-
-# If latency is high, check:
-$ etcdctl endpoint status \\
-    --write-out=table
-# look at DB SIZE and RAFT TERM churn""", size=12)
-add_multiline(s, em(6.8), em(1.6), em(6.0), em(2.3), [
-    ("Disk type             Typical fsync", ORANGE, True),
-    ("Local NVMe            0.1 –   1 ms", GREEN,  False),
-    ("Local SSD               1 –   5 ms", GREEN,  False),
-    ("EBS gp3 / PD SSD        5 –  15 ms", YELLOW, False),
-    ("EBS gp2 / HDD          15 – 100 ms", RED,    False),
-], size=16, line_spacing=1.3, font_name="Cascadia Code")
-add_multiline(s, em(6.8), em(4.1), em(6.0), em(2.8), [
+real    0m0.008s   # < 10ms = healthy""", size=11)
+add_multiline(s, em(6.8), em(1.6), em(5.8), em(1.0), [
+    ("p99 WAL fsync target: < 10ms", ORANGE, True),
+    ("Sweet spot: < 1ms (NVMe, DRBD, Ceph RBD)", GREEN, False),
+], size=16, line_spacing=1.3)
+add_multiline(s, em(6.8), em(2.4), em(5.8), em(2.3), [
+    ("Storage backend       p99 fsync", ORANGE, True),
+    ("DRBD / LINSTOR         ~0.5 ms", GREEN, False),
+    ("Ceph RBD               ~0.6 ms", GREEN, False),
+    ("Local NVMe          0.1 –  1 ms", GREEN, False),
+    ("GCP PD SSD          0.5 –  1 ms", GREEN, False),
+    ("EBS gp3               1 –  9 ms", YELLOW, False),
+    ("Longhorn              2 – 10 ms", YELLOW, False),
+    ("GlusterFS/NFS/Lustre      FAIL", RED, False),
+], size=15, line_spacing=1.2, font_name="Cascadia Code")
+add_text(s, em(6.8), em(4.9), em(5.8), em(0.3),
+         "kubedo.com/fsync-latency-etcd-benchmark", size=11, color=GRAY)
+add_multiline(s, em(6.8), em(5.2), em(5.8), em(1.2), [
     ("Never run etcd on:", RED, True),
-    ("▸ Network-attached storage (NFS, iSCSI)", LIGHT_GRAY, False),
-    ("▸ EBS gp2 — unpredictable burst credits", LIGHT_GRAY, False),
-    ("▸ Any HDD (fsync latency too high)", LIGHT_GRAY, False),
-    ("▸ A shared disk with other high-I/O workloads", LIGHT_GRAY, False),
-], size=15, line_spacing=1.3)
-add_notes(s, """etcdctl check perf measures write throughput and tail latency. Run this before and after any infrastructure change — disk upgrade, VM resize, storage migration.
+    ("▸ MicroSD cards (etcd docs warn explicitly)", LIGHT_GRAY, False),
+    ("▸ EBS gp2 (burst credits drain → fsync spikes)", LIGHT_GRAY, False),
+    ("▸ HDD with less than 10,000 RPM", LIGHT_GRAY, False),
+], size=14, line_spacing=1.2)
+add_notes(s, """Two benchmark tools:
 
-[Run: etcdctl check perf --load="s"]
+1. etcd-perf (docker run quay.io/openshift-scale/etcd-perf) — purpose-built to test WAL fsync latency. Runs actual fdatasync calls against the storage device. This is the honest benchmark — many marketing numbers use throughput tests that don't exercise fsync.
 
-On Docker we won't get NVMe numbers, but the shape matters. A healthy cluster passes both checks. A degraded one fails throughput and shows a slowest request in the hundreds of milliseconds.
+2. etcdctl check perf — measures end-to-end write throughput and tail latency on a live cluster.
 
-The "FAIL: Slowest request took 1.23s" output is what you see on a cluster with disk pressure — the kind of numbers that appear quietly at 3am when EBS burst credits drain.
+The etcd-perf results across 240 VMs (kubedo.com) show the reality of storage backends for etcd:
+- DRBD/LINSTOR: ~515μs p99 — near-native, excellent
+- Ceph RBD: ~618μs p99 — consistent, solid
+- Mayastor: ~561μs p99 — container-native, competitive
+- Longhorn: ~2.3ms p99 — borderline, latency spikes under load
+- GlusterFS: ~4.9ms p99 — fails etcd thresholds
+- Lustre: ~1.7ms p99 — optimized for HPC, not small sync writes
 
-Two habits: check perf as a smoke test after any change, and `time etcdctl put /test probe` as a quick fsync proxy on any live cluster. Under 10ms means disk is healthy. Over 100ms means the leader is at risk.
+Critical: disable write cache when benchmarking. Marketing numbers with write cache on mask real fsync costs.
 
-EBS gp2 is the most common production trap: performs fine until burst credits drain, then fsync spikes, the leader gets deposed, debugging takes hours.
+The practical sweet spot is sub-1ms p99 fsync. The hard ceiling is 10ms — above that, the leader is at risk of missing heartbeats.
+
+Quick habit: `time etcdctl put /test probe` on any live cluster. Under 10ms = healthy. Over 100ms = investigate immediately.
+
+EBS gp2 is the most common trap: performs fine until burst credits drain, then fsync spikes silently.
 
 Disk isn't the only hidden performance tax. There's another one that catches people by surprise.""")
 
@@ -1303,18 +1403,18 @@ add_multiline(s, em(0.8), em(1.6), em(11.5), em(3.0), [
     ("▸ Auth enabled with simple tokens can reduce throughput by 30–50%", YELLOW, True),
 ], size=17, line_spacing=1.25)
 # Kubernetes callout box
-_ab = s.shapes.add_shape(MSO_SHAPE.RECTANGLE, em(0.8), em(5.0), em(11.5), em(1.6))
+_ab = s.shapes.add_shape(MSO_SHAPE.RECTANGLE, em(0.8), em(4.8), em(11.5), em(1.4))
 _ab.fill.solid()
-_ab.fill.fore_color.rgb = RGBColor(0x1A, 0x0A, 0x00)
+_ab.fill.fore_color.rgb = BLUE_BOX
 _ab.line.fill.solid()
 _ab.line.fill.fore_color.rgb = ORANGE
-_ab.line.width = Pt(1.5)
-add_multiline(s, em(1.0), em(5.1), em(11.1), em(1.4), [
+_ab.line.width = Pt(_spt(1.5))
+add_multiline(s, em(1.0), em(4.9), em(11.1), em(1.2), [
     ("Kubernetes does not enable etcd auth.", ORANGE, True),
     ("kube-apiserver is the auth boundary — it connects via TLS client cert.", LIGHT_GRAY, False),
     ("Enabling etcd auth on a K8s cluster adds latency for no security gain.", GRAY, False),
     ("If you run shared etcd (non-K8s), use jwt tokens + cert-based auth.", GREEN, False),
-], size=15, line_spacing=1.2)
+], size=14, line_spacing=1.15)
 add_notes(s, """etcd has its own RBAC system, completely separate from Kubernetes RBAC.
 
 The performance impact is what matters here. Password auth uses bcrypt — intentionally slow, ~100ms per hash. With simple tokens, every TTL expiry triggers a re-auth that hits etcd. Under load, this becomes a write bottleneck. jwt tokens are stateless: sign once, validate locally. Always use jwt in production.
@@ -1342,27 +1442,24 @@ add_multiline(s, em(0.8), em(1.6), em(5.5), em(1.0), [
 # Table — three explicit columns
 add_multiline(s, em(0.8), em(2.7), em(1.6), em(2.8), [
     ("Nodes", WHITE, True),
-    ("1", RED, False),
     ("2", RED, False),
     ("3", GREEN, False),
+    ("4", YELLOW, False),
     ("5", GREEN, False),
-    ("7", LIGHT_GRAY, False),
 ], size=17, line_spacing=1.25)
 add_multiline(s, em(2.5), em(2.7), em(1.6), em(2.8), [
     ("Quorum", WHITE, True),
-    ("1", RED, False),
     ("2", RED, False),
     ("2", GREEN, False),
+    ("3", YELLOW, False),
     ("3", GREEN, False),
-    ("4", LIGHT_GRAY, False),
 ], size=17, line_spacing=1.25)
 add_multiline(s, em(4.1), em(2.7), em(2.2), em(2.8), [
     ("Fault tolerance", WHITE, True),
     ("0", RED, False),
-    ("0", RED, False),
     ("1  ← sweet spot", GREEN, False),
+    ("1  ← same as 3!", YELLOW, False),
     ("2", GREEN, False),
-    ("3", LIGHT_GRAY, False),
 ], size=17, line_spacing=1.25)
 add_multiline(s, em(0.8), em(5.4), em(5.5), em(1.4), [
     ("Why not 4 or 6 nodes?", YELLOW, True),
@@ -1377,11 +1474,11 @@ _dline(s, 9.05, 4.60, 10.45, 4.60, GRAY)  # etcd2 — etcd3
 
 # Leader node (top of triangle)
 add_text(s, em(8.80), em(2.10), em(1.90), em(0.35), "LEADER", size=10, color=ORANGE, bold=True, align=PP_ALIGN.CENTER)
-_dbox(s, 8.85, 2.50, 1.80, 0.60, "etcd1", ORANGE, WHITE, size=13, bold=True)
+_dbox(s, 8.85, 2.50, 1.80, 0.60, "etcd1", ORANGE, ON_DARK, size=13, bold=True)
 
 # Follower nodes (bottom-left and bottom-right)
-_dbox(s, 7.25, 4.30, 1.80, 0.60, "etcd2", BLUE_BOX, WHITE, size=13, bold=True)
-_dbox(s, 10.45, 4.30, 1.80, 0.60, "etcd3", BLUE_BOX, WHITE, size=13, bold=True)
+_dbox(s, 7.25, 4.30, 1.80, 0.60, "etcd2", BLUE_BOX, ON_DARK, size=13, bold=True)
+_dbox(s, 10.45, 4.30, 1.80, 0.60, "etcd3", BLUE_BOX, ON_DARK, size=13, bold=True)
 
 # Scenario annotations
 add_multiline(s, em(7.10), em(5.15), em(5.30), em(1.50), [
@@ -1426,15 +1523,15 @@ add_multiline(s, em(0.8), em(1.6), em(5.8), em(5.2), [
 ], size=15, line_spacing=1.15)
 # Right: diagram — 5 nodes, 3-2 partition
 # Majority side (3 nodes)
-_dbox(s, 7.40, 1.80, 1.50, 0.55, "etcd2", GREEN, WHITE, size=12, bold=True)
-_dbox(s, 7.40, 2.60, 1.50, 0.55, "etcd3", GREEN, WHITE, size=12, bold=True)
-_dbox(s, 7.40, 3.40, 1.50, 0.55, "etcd4", GREEN, WHITE, size=12, bold=True)
+_dbox(s, 7.40, 1.80, 1.50, 0.55, "etcd2", GREEN, ON_DARK, size=12, bold=True)
+_dbox(s, 7.40, 2.60, 1.50, 0.55, "etcd3", GREEN, ON_DARK, size=12, bold=True)
+_dbox(s, 7.40, 3.40, 1.50, 0.55, "etcd4", GREEN, ON_DARK, size=12, bold=True)
 add_text(s, em(7.20), em(4.10), em(1.90), em(0.35), "NEW LEADER", size=10, color=GREEN, bold=True, align=PP_ALIGN.CENTER)
 add_text(s, em(7.20), em(4.45), em(1.90), em(0.35), "✓ quorum 3/5", size=11, color=GREEN, align=PP_ALIGN.CENTER)
 # Partition line
 _pl = _dline(s, 9.70, 1.50, 9.70, 4.80, RED)
-_pl.line.width = Pt(3)
-add_text(s, em(9.30), em(4.85), em(1.20), em(0.30), "PARTITION", size=9, color=RED, bold=True, align=PP_ALIGN.CENTER)
+_pl.line.width = Pt(_spt(3))
+add_text(s, em(8.90), em(4.85), em(1.60), em(0.30), "PARTITION", size=9, color=RED, bold=True, align=PP_ALIGN.CENTER)
 # Minority side (2 nodes)
 _dbox(s, 10.50, 2.20, 1.50, 0.55, "etcd1", RGBColor(0x40, 0x20, 0x20), RED, size=12, bold=True)
 add_text(s, em(10.30), em(2.85), em(1.90), em(0.30), "OLD LEADER", size=9, color=RED, bold=True, align=PP_ALIGN.CENTER)
@@ -1465,7 +1562,7 @@ Let's now see node failures in action on our lab cluster.""")
 
 # Demo: kill a node
 s = std_slide("Losing nodes: one, then two", section_num=4, is_demo=True)
-add_code_block(s, em(0.8), em(1.6), em(5.5), em(5.2),
+add_code_block(s, em(0.8), em(1.6), em(5.5), em(4.7),
 """# Phase 1: lose one node
 $ etcdctl endpoint health    # 3 healthy
 $ docker stop etcd1          # kill the leader
@@ -1530,7 +1627,7 @@ Quorum restored. Writes resume immediately.""")
 
 # Demo: node can't reconcile
 s = std_slide("When a restarted node can't reconcile", section_num=4, is_demo=True)
-add_multiline(s, em(0.8), em(1.6), em(5.6), em(2.8), [
+add_multiline(s, em(0.8), em(1.6), em(5.8), em(2.8), [
     ("Data intact  (docker stop / start)", GREEN, True),
     ("", WHITE, False),
     ("Node catches up automatically:", LIGHT_GRAY, False),
@@ -1539,15 +1636,13 @@ add_multiline(s, em(0.8), em(1.6), em(5.6), em(2.8), [
     ("  a full snapshot instead", LIGHT_GRAY, False),
     ("▸ Either way: no operator action needed", GREEN, False),
 ], size=16, line_spacing=1.3)
-add_multiline(s, em(0.8), em(4.6), em(5.6), em(2.2), [
+add_multiline(s, em(0.8), em(4.5), em(5.8), em(1.8), [
     ("Data directory wiped or corrupted", RED, True),
-    ("", WHITE, False),
     ("Does NOT self-heal:", LIGHT_GRAY, False),
-    ("▸ Node has no Raft state — can't prove its identity", LIGHT_GRAY, False),
-    ("▸ Cluster sees it as an unresponsive existing member", LIGHT_GRAY, False),
-    ("▸ Writes may appear to hang while the cluster waits", LIGHT_GRAY, False),
-], size=16, line_spacing=1.3)
-add_code_block(s, em(6.9), em(1.6), em(6.0), em(5.0),
+    ("▸ No Raft state — can't prove identity", LIGHT_GRAY, False),
+    ("▸ Cluster waits for it — writes may hang", LIGHT_GRAY, False),
+], size=15, line_spacing=1.2)
+add_code_block(s, em(6.9), em(1.6), em(6.0), em(4.7),
 """# 1. Wipe etcd2's data dir
 $ docker compose rm -sv etcd2
 $ docker compose up -d etcd2
@@ -1593,7 +1688,7 @@ Everything you need to keep etcd healthy: backups, tuning, upgrades, metrics, an
 
 # Snapshot save/restore + automation
 s = std_slide("Snapshot: backup and restore", section_num=5, is_demo=True)
-add_code_block(s, em(0.8), em(1.6), em(11.8), em(5.0),
+add_code_block(s, em(0.8), em(1.6), em(11.5), em(4.7),
 """# 1. BACKUP
 $ etcdctl --endpoints=http://localhost:2379 \\
     snapshot save etcd-snap.db
@@ -1647,7 +1742,7 @@ add_multiline(s, em(0.8), em(1.6), em(5.8), em(5.0), [
     ("4.  Upgrade followers first, leader last", LIGHT_GRAY, False),
     ("5.  Health-check between each step", LIGHT_GRAY, False),
 ], size=18, line_spacing=1.35)
-add_code_block(s, em(7.0), em(1.6), em(5.9), em(5.0),
+add_code_block(s, em(7.0), em(1.6), em(5.5), em(5.0),
 """# Per-member procedure:
 
 # 1. Snapshot
@@ -1678,7 +1773,7 @@ Ten minutes of careful work. One brief write blip at the very end. The full proc
 # Metrics + checklist (merged)
 s = std_slide("Metrics & emergency checklist", section_num=5)
 
-add_text(s, em(0.8), em(1.5), em(5.8), em(0.40), "Alert on these:", size=16, color=ORANGE, bold=True)
+add_text(s, em(0.8), em(1.6), em(5.8), em(0.40), "Alert on these:", size=16, color=ORANGE, bold=True)
 critical = [
     ("etcd_server_has_leader", "= 0  →  no leader, writes failing", RED),
     ("etcd_disk_wal_fsync_duration_seconds", "p99 > 10ms  →  disk problem, leader at risk", YELLOW),
@@ -1691,7 +1786,7 @@ for metric, desc, color in critical:
     add_text(s, em(1.2), y + em(0.42), em(5.4), em(0.38), desc, size=14, color=color)
     y += em(0.92)
 
-add_text(s, em(7.0), em(1.5), em(5.8), em(0.40), "Emergency checklist:", size=16, color=ORANGE, bold=True)
+add_text(s, em(7.0), em(1.6), em(5.8), em(0.40), "Emergency checklist:", size=16, color=ORANGE, bold=True)
 add_multiline(s, em(7.0), em(2.05), em(5.8), em(4.6), [
     ("1.  etcdctl endpoint health --cluster", LIGHT_GRAY, False),
     ("    Are all nodes reachable?", GRAY, False),
@@ -1741,9 +1836,9 @@ add_multiline(s, em(0.8), em(1.6), em(5.8), em(5.2), [
     ("  Default: 10,000. Lower = more frequent snapshots", LIGHT_GRAY, False),
     ("  = faster catch-up, but more disk I/O", GRAY, False),
     ("", WHITE, False),
-    ("--quota-backend-bytes", GREEN, False),
-    ("  Default: 2 GB. Max recommended: 8 GB", LIGHT_GRAY, False),
-    ("  Larger = more memory needed for mmap", GRAY, False),
+    ("--backend-batch-interval", GREEN, False),
+    ("  Default: 100ms. BoltDB batches commits", LIGHT_GRAY, False),
+    ("  Lower = less latency, more fsyncs", GRAY, False),
 ], size=15, line_spacing=1.1)
 add_multiline(s, em(7.0), em(1.6), em(5.8), em(5.2), [
     ("Slow / unreliable network?", ORANGE, True),
@@ -1784,7 +1879,7 @@ Golden rule: measure first (p99 WAL fsync, peer RTT), then tune. Never tune blin
 #  SLIDE — Advanced troubleshooting tips
 # ═══════════════════════════════════════════════════════
 s = std_slide("Useful commands — take this home", section_num=5)
-add_code_block(s, em(0.8), em(1.55), em(11.5), em(3.2),
+add_code_block(s, em(0.8), em(1.6), em(11.5), em(3.2),
 """# Full cluster health in one shot
 $ etcdctl endpoint status --write-out=table
 # DB SIZE, IS LEADER, RAFT TERM, RAFT INDEX
@@ -1821,9 +1916,11 @@ etcdhelper decodes the protobuf values Kubernetes stores in etcd — useful when
 # ═══════════════════════════════════════════════════════
 #  FINAL SLIDE — Closing claim
 # ═══════════════════════════════════════════════════════
-s = prs.slides.add_slide(prs.slide_layouts[6])
-set_bg(s, BG_SECTION)
-add_accent_bar(s, em(0), em(0), em(13.333), em(0.08))
+s = prs.slides.add_slide(prs.slide_layouts[_LAYOUT_CONTENT])
+for ph in list(s.placeholders):
+    if ph.placeholder_format.idx in (0, 1):
+        sp = ph._element
+        sp.getparent().remove(sp)
 add_text(s, em(0.8), em(2.5), em(11.5), em(2.5),
          "etcd is not magic.\nIt's engineering.\nTreat it like the critical\ndatabase it is.",
          size=40, color=YELLOW, bold=True)
@@ -1842,31 +1939,48 @@ Thank you.""")
 # ═══════════════════════════════════════════════════════
 #  SLIDE Q&A
 # ═══════════════════════════════════════════════════════
-s = prs.slides.add_slide(prs.slide_layouts[6])
-set_bg(s, BG_DARK)
+s = prs.slides.add_slide(prs.slide_layouts[_LAYOUT_CONTENT])
+for ph in list(s.placeholders):
+    if ph.placeholder_format.idx in (0, 1):
+        sp = ph._element
+        sp.getparent().remove(sp)
 add_text(s, em(0.8), em(2.5), em(11.5), em(1.5),
          "Questions?", size=60, color=WHITE, bold=True)
 add_accent_bar(s, em(0.8), em(4.0), em(2), em(0.06))
-add_text(s, em(0.8), em(4.4), em(11.5), em(0.6),
-         "Nicola Racco  ·  CoNDENSE.tech",
-         size=18, color=GRAY)
+add_multiline(s, em(0.8), em(4.4), em(11.5), em(1.0), [
+    ("Nicola Racco", WHITE, True),
+    ("nicola@condense.tech  ·  linkedin.com/in/nicolaracco", GRAY, False),
+], size=16, line_spacing=1.3)
+s.shapes.add_picture('logo-black-16-9.png', em(0.4), em(0.3), em(1.3))
 add_notes(s, """Thank you! Happy to take questions.
 
-Slides and demo code — including the docker-compose.yaml — are at the link on screen. You can also find me at condense.tech or look up CoNDENSE.tech.
+nicola@condense.tech · linkedin.com/in/nicolaracco
 
 [Prepared questions:]
 
 Q: What version should I run?
-A: Latest stable in the 3.6.x line. 3.6 has significant stability and performance improvements over 3.5. Always read the migration notes before a minor version upgrade.
+A: Latest stable in the 3.6.x line. Always read the migration notes before a minor version upgrade.
 
 Q: Can I run etcd in a pod?
-A: Possible, but not recommended for production. etcd needs predictable disk and network latency. Pods can be rescheduled, resource-contended, or move between nodes. Static pods on dedicated nodes, or external etcd on dedicated VMs, are the production patterns.
+A: Possible, but not recommended for production. etcd needs predictable disk and network latency. Static pods on dedicated nodes, or external etcd on dedicated VMs, are the production patterns.
 
 Q: How does this relate to managed Kubernetes?
-A: With EKS, GKE, AKS — the control plane etcd is managed by the cloud provider. The failure modes still exist; they're just someone else's problem to respond to. Understanding them helps you read provider incident post-mortems intelligently, and evaluate managed vs self-hosted.
+A: With EKS, GKE, AKS — the control plane etcd is managed by the cloud provider. The failure modes still exist; they're just someone else's problem to respond to.
 
 Q: Is there a managed etcd service outside Kubernetes?
-A: Not a widely used one. etcd's adoption is almost entirely driven by Kubernetes. For strongly consistent distributed KV in your own application, etcd works well, but Consul and cloud-native equivalents are also worth evaluating.""")
+A: Not a widely used one. For strongly consistent distributed KV, etcd works well, but Consul and cloud-native equivalents are also worth evaluating.""")
+
+# Re-add template ending slides
+_sp = prs.slides.add_slide(prs.slide_layouts[_LAYOUT_ENDING_PEN])
+for shape in _keep_pen.shapes:
+    _el = _copy.deepcopy(shape._element)
+    _sp.shapes._spTree.append(_el)
+
+_sl = prs.slides.add_slide(prs.slide_layouts[_LAYOUT_ENDING_LAST])
+for shape in _keep_last.shapes:
+    _el = _copy.deepcopy(shape._element)
+    _sl.shapes._spTree.append(_el)
+
 
 # ═══════════════════════════════════════════════════════
 #  SAVE

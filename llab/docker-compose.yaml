@@ -12,7 +12,7 @@ services:
       - --initial-advertise-peer-urls=http://etcd1:2380
       - --initial-cluster=etcd1=http://etcd1:2380,etcd2=http://etcd2:2380,etcd3=http://etcd3:2380
       - --initial-cluster-token=etcd-lab
-      - --initial-cluster-state=new
+      - --initial-cluster-state=existing
       - --quota-backend-bytes=3145728
     volumes:
       - ./etcd1-data:/etcd-data
