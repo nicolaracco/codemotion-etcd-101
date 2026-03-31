@@ -436,23 +436,22 @@ So no, etcd is not being replaced. That's why we're here. Now let me show you wh
 # ═══════════════════════════════════════════════════════
 s = std_slide("What is etcd?", section_num=0)
 add_multiline(s, em(0.8), em(1.6), em(6), em(5), [
-    ("A distributed, reliable key-value store", ORANGE, True),
+    ("A distributed MVCC key-value store", ORANGE, True),
     ("written in Go  ·  open source  ·  CNCF graduated", GRAY, False),
     ("", WHITE, False),
-    ("▸ Strong consistency", WHITE, True),
-    ("  Every read reflects the latest committed write", LIGHT_GRAY, False),
+    ("MVCC = Multi-Version Concurrency Control", WHITE, True),
+    ("  Every write creates a new revision, old ones kept", LIGHT_GRAY, False),
+    ("  → Time-travel queries (read any past revision)", LIGHT_GRAY, False),
+    ("  → Real-time watch (stream changes since revision N)", LIGHT_GRAY, False),
+    ("  → Safe concurrent access (no read locks)", LIGHT_GRAY, False),
     ("", WHITE, False),
-    ("▸ Watch", WHITE, True),
-    ("  Real-time notifications on key changes", LIGHT_GRAY, False),
-    ("", WHITE, False),
-    ("▸ Leases", WHITE, True),
-    ("  TTL-based key expiration and distributed locks", LIGHT_GRAY, False),
-    ("", WHITE, False),
-    ("▸ Transactions", WHITE, True),
-    ("  Atomic compare-and-swap operations", LIGHT_GRAY, False),
+    ("▸ Strong consistency  (linearizable reads)", WHITE, True),
+    ("▸ Watch  (push notifications, not polling)", WHITE, True),
+    ("▸ Leases  (TTL-based locks / leader election)", WHITE, True),
+    ("▸ Transactions  (atomic compare-and-swap)", WHITE, True),
     ("", WHITE, False),
     ("Used by: Kubernetes, Patroni, Vitess…", GRAY, False),
-], size=17, line_spacing=1.15)
+], size=16, line_spacing=1.1)
 add_code_block(s, em(7.0), em(1.6), em(5.5), em(3),
 """# The etcd data model
 $ etcdctl put /config/db "postgres"
@@ -466,9 +465,19 @@ $ etcdctl watch /config/db
 # streams every change in real time""", size=13)
 add_notes(s, """Let's start with a shared definition, because "distributed key-value store" doesn't tell you much.
 
-Four properties define etcd. Strong consistency means there's no such thing as a stale read — every read returns the latest committed write, or it fails. No eventual consistency mode, no read replicas. This is a deliberate trade-off: simplicity of reasoning over maximum throughput.
+The most important thing to understand upfront: etcd is an MVCC store — Multi-Version Concurrency Control. Every write increments a global revision counter and creates a new entry. Old revisions are kept until explicitly compacted. This gives you three powerful capabilities for free:
 
-Watch is not polling. You subscribe to a key or prefix and etcd pushes events over a long-lived gRPC stream. This is the mechanism that makes Kubernetes controllers reactive rather than polling loops.
+Time-travel queries: read the value of any key at any past revision. "What was /config/db at revision 50?" — etcd can answer that.
+
+Real-time watching: "stream all changes to /config/ since revision 100." This is how Kubernetes controllers work — they watch prefixes and catch up from their last known revision.
+
+Safe concurrent access: readers never block writers. A read transaction sees a consistent snapshot at a specific revision while writes create new revisions. No read locks needed.
+
+This MVCC model also has an operational cost — revisions accumulate and the database grows until you compact. We'll see exactly how that plays out later.
+
+Strong consistency means every read returns the latest committed write, or it fails. No eventual consistency mode.
+
+Watch is not polling — a long-lived gRPC stream that etcd pushes events onto.
 
 Leases are TTL-based keys. Attach a TTL, and the key disappears if nobody renews it before it expires. This is how distributed locks and heartbeats are implemented.
 
@@ -878,23 +887,46 @@ We'll go deep on each component in the next three slides.""")
 
 # Raft in 60 seconds
 s = std_slide("Raft in 60 seconds", section_num=1)
-add_multiline(s, em(0.8), em(1.6), em(11), em(5), [
+add_multiline(s, em(0.8), em(1.6), em(5.8), em(5.0), [
     ("Leader Election", ORANGE, True),
-    ("Single leader per term · heartbeat to followers · timeout → new election", LIGHT_GRAY, False),
+    ("One leader per term (term = election epoch)", LIGHT_GRAY, False),
+    ("Leader sends heartbeats to followers", LIGHT_GRAY, False),
+    ("No heartbeat for election-timeout → new election", GRAY, False),
     ("", WHITE, False),
     ("Log Replication", ORANGE, True),
-    ("Leader receives write → appends to log → replicates to followers → commits on majority", LIGHT_GRAY, False),
+    ("Client write → leader appends to WAL", LIGHT_GRAY, False),
+    ("Leader replicates entry to all followers", LIGHT_GRAY, False),
+    ("Majority ack → entry is committed", LIGHT_GRAY, False),
     ("", WHITE, False),
-    ("Safety", ORANGE, True),
-    ("Never two leaders in the same term · log consistency guaranteed", LIGHT_GRAY, False),
-], size=18, line_spacing=1.3)
+    ("Safety guarantee", ORANGE, True),
+    ("Never two leaders in the same term", LIGHT_GRAY, False),
+    ("Committed entries are never lost or overwritten", LIGHT_GRAY, False),
+], size=16, line_spacing=1.15)
+add_multiline(s, em(7.0), em(1.6), em(5.5), em(4.7), [
+    ("The heartbeat cycle:", ORANGE, True),
+    ("Leader sends heartbeat every 100ms (default)", LIGHT_GRAY, False),
+    ("Followers reset their election timer on each one", LIGHT_GRAY, False),
+    ("", WHITE, False),
+    ("If a follower doesn't hear from the leader", WHITE, True),
+    ("for 1000ms (election-timeout, default):", WHITE, False),
+    ("→ it assumes the leader is dead", YELLOW, False),
+    ("→ starts a new election", YELLOW, False),
+    ("→ Raft term increments by 1", YELLOW, False),
+    ("", WHITE, False),
+    ("Why disk latency matters here:", ORANGE, True),
+    ("The leader must WAL-fsync + replicate", LIGHT_GRAY, False),
+    ("within the heartbeat interval.", LIGHT_GRAY, False),
+    ("Slow fsync → late heartbeat → false election", RED, False),
+], size=16, line_spacing=1.1)
 add_notes(s, """Raft keeps all nodes synchronized. Three things matter operationally.
 
-One leader at a time. The term number in endpoint status tells you how many leader elections have happened since the cluster started. A rising term in production means instability — disk issues, network issues, or both.
+One leader at a time. The term number increments with every election. In endpoint status, a rising term means instability — usually disk latency causing the leader to miss heartbeats, or network issues between peers.
 
-All writes go through the leader and commit once a majority of nodes acknowledge. This is why more nodes means slower writes, and why the leader's disk latency is the cluster's throughput ceiling.
+The Raft index is the total count of committed log entries. All nodes should converge to the same index. If one node's index is significantly behind, it's catching up — either replaying from the leader's log or receiving a snapshot.
 
-The consistency guarantee — no two leaders in the same term — is what gives etcd strong reads. It also has an important performance implication we'll unpack in Section 3.""")
+All writes go through the leader. The leader appends to its WAL, replicates the entry to followers, and commits once a majority acknowledge. This is why more nodes means slower writes (more round-trips to reach quorum), and why the leader's disk latency is the cluster's throughput ceiling — every write waits for the leader's WAL fdatasync.
+
+The safety guarantee: no two leaders in the same term, and committed entries are never lost or overwritten. This is what enables linearizable reads and makes split-brain impossible.""")
 
 # BoltDB in 60 seconds
 s = std_slide("BoltDB in 60 seconds", section_num=1)
@@ -923,6 +955,8 @@ $ docker exec etcd1 sh -c \\
   'ls -lh /etcd-data/member/snap/db'
 
 -rw------- 1 root root 20.0K db""", size=13)
+# B+ tree image
+s.shapes.add_picture('b-plus-tree.png', em(7.0), em(4.5), em(5.5))
 add_notes(s, """BoltDB is the component that causes most of the operational surprises in production.
 
 It's embedded in the etcd process — no external server, single file on disk. That file IS your database. When you take a snapshot, you're copying this file. When you restore, you're replacing this file.
@@ -934,20 +968,21 @@ Writes are serialized, one transaction at a time. In practice this is not a cons
 # BoltDB crash safety: meta pages
 s = std_slide("How BoltDB stays crash-safe", section_num=1)
 add_multiline(s, em(0.8), em(1.6), em(5.8), em(5.0), [
-    ("Two meta pages", ORANGE, True),
-    ("Page 0 and Page 1 alternate on each commit", LIGHT_GRAY, False),
-    ("Each holds: B+ tree root, freelist pointer, txn ID", GRAY, False),
+    ("DB file layout:", ORANGE, True),
+    ("  Page 0: meta page A", LIGHT_GRAY, False),
+    ("  Page 1: meta page B", LIGHT_GRAY, False),
+    ("  Page 2+: freelist, branch, leaf pages", GRAY, False),
     ("", WHITE, False),
-    ("Two-phase commit:", ORANGE, True),
-    ("① Write dirty data pages + fdatasync", LIGHT_GRAY, False),
-    ("② Write meta page + fsync", YELLOW, True),
-    ("   ↑ this is the commit point", GRAY, False),
+    ("Copy-on-Write (COW):", ORANGE, True),
+    ("Modified pages → written to NEW allocations", LIGHT_GRAY, False),
+    ("Originals stay untouched until commit", GRAY, False),
     ("", WHITE, False),
-    ("Crash between ① and ②?", WHITE, True),
-    ("The other meta page still points to", LIGHT_GRAY, False),
-    ("the last fully consistent state.", LIGHT_GRAY, False),
-    ("No corruption. No recovery needed.", GREEN, False),
-], size=17, line_spacing=1.2)
+    ("Commit sequence:", ORANGE, True),
+    ("① Spill dirty nodes to new pages + fdatasync", LIGHT_GRAY, False),
+    ("② Write meta to the inactive slot + fsync", YELLOW, True),
+    ("   ↑ this is the atomic commit point", GRAY, False),
+    ("Crash before ②? New pages are just orphans.", GREEN, False),
+], size=16, line_spacing=1.15)
 add_multiline(s, em(7.0), em(1.6), em(5.5), em(3.0), [
     ("Why this matters for operations:", ORANGE, True),
     ("", WHITE, False),
@@ -955,22 +990,28 @@ add_multiline(s, em(7.0), em(1.6), em(5.5), em(3.0), [
     ("  WAL fdatasync  ← 1 fsync per write", YELLOW, False),
     ("", WHITE, False),
     ("BoltDB commits in batches (~100ms):", WHITE, True),
-    ("  data pages fdatasync + meta page fsync", LIGHT_GRAY, False),
-    ("  amortized across many writes", GRAY, False),
+    ("  COW pages + meta fsync, amortized", LIGHT_GRAY, False),
+    ("  across many writes in the batch", GRAY, False),
     ("", WHITE, False),
     ("WAL fsync latency = etcd write latency.", RED, True),
 ], size=17, line_spacing=1.2)
-add_notes(s, """Meta pages are how BoltDB achieves crash safety without a separate recovery log.
+add_notes(s, """BoltDB's crash safety relies on Copy-on-Write and dual meta pages.
 
-The db file has two meta pages — page 0 and page 1 — each containing a pointer to the root of the B+ tree, the freelist location, and the current transaction ID. On every commit, BoltDB writes to whichever meta page wasn't used last.
+The DB file starts with two meta pages (page 0 and page 1), then a freelist page tracking available pages, then the actual B+ tree data in branch pages (internal nodes, keys only) and leaf pages (key-value pairs).
 
-The two-phase commit: first, write all dirty data pages and fdatasync. Second, write the new meta page and fsync. That second fsync is the commit point. If the process crashes between the two, the previous meta page still points to a fully consistent state.
+Copy-on-Write: when a write transaction modifies data, BoltDB never mutates existing pages in-place. It allocates new pages, writes the modified data there, and only updates the meta page pointer at the very end. The old pages remain intact and readable by concurrent read transactions.
 
-Important nuance: BoltDB does NOT fsync on every individual write. It batches commits on a configurable interval (--backend-batch-interval, default ~100ms). When a batch commits, BoltDB does its two-phase commit. This is what backend_commit_duration_seconds tracks.
+The commit sequence: (1) rebalance undersized nodes, (2) spill dirty nodes bottom-up to newly allocated pages + fdatasync, (3) write the meta page to the inactive slot (page 0 or page 1, whichever wasn't current) + fsync. Step 3 is the atomic commit point — everything before it is already safely on disk.
 
-So per individual write, the hot path is 1 fsync: the WAL fdatasync. The backend fsyncs are amortized across many writes in a batch. This is why wal_fsync_duration_seconds is THE metric — it's the per-write latency bottleneck.
+If a crash happens before the meta page write completes, the previous meta page still points to the old consistent state. The newly written pages become unreachable orphans — they're simply ignored on next open.
 
-Now let me show you how BoltDB actually stores etcd's data — because it's not what most people expect.""")
+Important: BoltDB does NOT fsync on every individual etcd write. It batches commits on a configurable interval (--backend-batch-interval, default ~100ms). The per-write hot path is 1 fsync: the WAL fdatasync. BoltDB's COW + meta fsync is amortized across the batch. This is what backend_commit_duration_seconds tracks.
+
+This is why wal_fsync_duration_seconds is THE metric — it's the per-write latency bottleneck.
+
+Deep dive (Chinese): frankma.me/posts/database/boltdb/""")
+add_text(s, em(0.8), em(6.3), em(5.8), em(0.3),
+         "Deep dive: frankma.me/posts/database/boltdb", size=11, color=GRAY)
 
 # BoltDB: data layout
 s = std_slide("BoltDB: how etcd uses it", section_num=1)
@@ -979,13 +1020,13 @@ add_multiline(s, em(0.8), em(1.6), em(5.8), em(5.2), [
     ("", WHITE, False),
     ("A GET /mykey does two lookups:", WHITE, False),
     ("", WHITE, False),
-    ("  1.  In-memory index", GREEN, True),
+    ("  1.  In-memory index (treeIndex)", GREEN, True),
     ("       key name  →  current revision", LIGHT_GRAY, False),
-    ("       (a separate B-tree,", GRAY, False),
-    ("        rebuilt by scanning BoltDB on startup)", GRAY, False),
+    ("       (in-memory B-tree, not in BoltDB)", GRAY, False),
+    ("       rebuilt by scanning leaf pages on startup", GRAY, False),
     ("", WHITE, False),
-    ("  2.  BoltDB", GREEN, True),
-    ("       revision  →  serialized value  (on disk)", LIGHT_GRAY, False),
+    ("  2.  BoltDB leaf page lookup", GREEN, True),
+    ("       revision  →  serialized KV protobuf", LIGHT_GRAY, False),
     ("", WHITE, False),
 ], size=17, line_spacing=1.2)
 # ── Small diagram: two-step lookup ──
@@ -1321,7 +1362,7 @@ While waiting, the leader sends the same entry to all followers in parallel.
 
 Once a majority have written the entry to their own WALs and acknowledged, the entry is committed.
 
-The committed entry is applied to BoltDB. But BoltDB does NOT fsync per write — it batches commits on a configurable interval (--backend-batch-interval, default ~100ms). When the batch commits, BoltDB does its two-phase commit: data pages fdatasync + meta page fsync. This is what backend_commit_duration_seconds tracks.
+The committed entry is applied to BoltDB. But BoltDB does NOT fsync per write — it uses Copy-on-Write and batches commits on a configurable interval (--backend-batch-interval, default ~100ms). When the batch commits, BoltDB spills dirty nodes to new pages (COW), fdatasyncs them, then writes the meta page to the inactive slot and fsyncs. This is what backend_commit_duration_seconds tracks.
 
 So per individual write, the hot path is 1 fsync: the WAL fdatasync. The BoltDB fsyncs are amortized across the batch. This is why wal_fsync_duration_seconds is THE metric to watch.
 
