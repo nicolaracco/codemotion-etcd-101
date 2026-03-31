@@ -155,11 +155,11 @@ def add_code_block(slide, left, top, width, height, code_text, size=14):
     shape.shadow.inherit = False
     tf = shape.text_frame
     tf.word_wrap = True
-    tf.margin_left = Pt(_spt(16))
-    tf.margin_top = Pt(_spt(12))
-    tf.margin_right = Pt(_spt(16))
-    tf.margin_bottom = Pt(_spt(12))
-    scaled_size = _spt(size)
+    tf.margin_left = Pt(_spt_code(16))
+    tf.margin_top = Pt(_spt_code(12))
+    tf.margin_right = Pt(_spt_code(16))
+    tf.margin_bottom = Pt(_spt_code(12))
+    scaled_size = _spt_code(size)
     for i, line in enumerate(code_text.split("\n")):
         if i == 0:
             p = tf.paragraphs[0]
@@ -192,7 +192,7 @@ def add_demo_banner(slide):
     tf.vertical_anchor = MSO_ANCHOR.MIDDLE
     p = tf.paragraphs[0]
     p.text = "⬤  LIVE DEMO"
-    p.font.size = Pt(_spt(20))
+    p.font.size = Pt(_spt_code(20))
     p.font.color.rgb = ON_DARK
     p.font.bold = True
     p.font.name = "Segoe UI"
@@ -210,7 +210,7 @@ def add_k8s_banner(slide):
     tf.vertical_anchor = MSO_ANCHOR.MIDDLE
     p = tf.paragraphs[0]
     p.text = "K8S"
-    p.font.size = Pt(_spt(20))
+    p.font.size = Pt(_spt_code(20))
     p.font.color.rgb = ON_DARK
     p.font.bold = True
     p.font.name = "Segoe UI"
@@ -229,7 +229,14 @@ def em(inches):
 
 def _spt(pt_val):
     """Scale a font size for the template dimensions.
-    Uses a gentler scale (0.8) for small sizes to keep them readable."""
+    Uses a gentler scale (0.88) for small sizes. Minimum 12pt for body text."""
+    if pt_val <= 18:
+        return max(12, int(pt_val * 0.88))
+    return int(pt_val * _SCALE)
+
+def _spt_code(pt_val):
+    """Scale for code blocks and diagram labels (dark bg, good contrast).
+    Minimum 10pt — smaller is readable on dark backgrounds."""
     if pt_val <= 16:
         return max(10, int(pt_val * 0.82))
     return int(pt_val * _SCALE)
@@ -241,13 +248,13 @@ def _dbox(slide, left, top, w, h, text, bg, fg=ON_DARK, size=14, bold=False):
     shape.fill.fore_color.rgb = bg
     shape.line.fill.background()
     tf = shape.text_frame
-    tf.margin_left = Pt(_spt(6))
-    tf.margin_top = Pt(_spt(4))
-    tf.margin_bottom = Pt(_spt(4))
+    tf.margin_left = Pt(_spt_code(6))
+    tf.margin_top = Pt(_spt_code(4))
+    tf.margin_bottom = Pt(_spt_code(4))
     tf.word_wrap = False
     p = tf.paragraphs[0]
     p.text = text
-    p.font.size = Pt(_spt(size))
+    p.font.size = Pt(_spt_code(size))
     p.font.color.rgb = fg
     p.font.bold = bold
     p.font.name = "Segoe UI"
@@ -300,6 +307,8 @@ def section_slide(section_title, section_num, subtitle=""):
                 # Remove bullet by setting buNone
                 _buNone = _etree.SubElement(pPr, f'{{{_NS_A}}}buNone')
             break
+    # CoNDENSE logo (white, same position as cover)
+    slide.shapes.add_picture('logo-white-16-9.png', em(0.4), em(0.3), em(1.3))
     return slide
 
 
@@ -333,6 +342,9 @@ for ph in s.placeholders:
         break
 # Logo — top left
 s.shapes.add_picture('logo-black-16-9.png', em(0.4), em(0.3), em(1.3))
+# Pronunciation + etymology — bottom right, subtle
+add_text(s, em(5.0), em(6.2), em(7.5), em(0.5),
+         "/ˈɛtsiːdiː/  —  \"etc\" as in et cetera + \"d\" as in distributed", size=14, color=GRAY, align=PP_ALIGN.RIGHT)
 # Speaker info — centered below subtitle
 add_text(s, em(0.45), em(5.2), em(12.4), em(0.5),
          "Nicola Racco  ·  Cloud Native Architect & CTO", size=18, color=GRAY, align=PP_ALIGN.CENTER)
@@ -412,7 +424,7 @@ _v_bg.fill.solid()
 _v_bg.fill.fore_color.rgb = BLUE_BOX
 _v_bg.line.fill.solid()
 _v_bg.line.fill.fore_color.rgb = ORANGE
-_v_bg.line.width = Pt(_spt(1.5))
+_v_bg.line.width = Pt(_spt_code(1.5))
 _v_bg.shadow.inherit = False
 add_text(s, em(8.7), em(1.7), em(3.4), em(0.4), "The answer:", size=13, color=ON_DARK)
 add_text(s, em(8.7), em(2.1), em(3.4), em(1.2), "No.", size=48, color=ORANGE, bold=True)
@@ -740,21 +752,19 @@ Watch is the first coordination primitive. The second one is leases.""")
 
 # Lease: the etcd primitive
 s = std_slide("Leases: TTL-based key expiration", section_num=0, is_demo=True)
-add_multiline(s, em(0.8), em(1.6), em(5.8), em(4.7), [
+add_multiline(s, em(0.8), em(1.6), em(5.8), em(4.5), [
     ("What is a Lease?", ORANGE, True),
     ("A TTL handle that you attach keys to.", LIGHT_GRAY, False),
-    ("When the lease expires → keys are deleted automatically.", LIGHT_GRAY, False),
+    ("Lease expires → keys deleted automatically.", LIGHT_GRAY, False),
     ("", WHITE, False),
     ("The lifecycle:", ORANGE, True),
     ("1.  Grant a lease with a TTL", LIGHT_GRAY, False),
     ("2.  Attach keys to it (put --lease=...)", LIGHT_GRAY, False),
     ("3.  Renew periodically to keep it alive", LIGHT_GRAY, False),
-    ("4.  Stop renewing → lease expires → keys vanish", RED, False),
+    ("4.  Stop renewing → keys vanish", RED, False),
     ("", WHITE, False),
-    ("Use cases:", ORANGE, True),
-    ("▸ Distributed locks", LIGHT_GRAY, False),
-    ("▸ Leader election", LIGHT_GRAY, False),
-    ("▸ Service registration / discovery", LIGHT_GRAY, False),
+    ("Use cases: distributed locks, leader election,", GRAY, False),
+    ("service registration, session keep-alive", GRAY, False),
 ], size=17, line_spacing=1.15)
 add_code_block(s, em(7.0), em(1.6), em(5.5), em(3.8),
 """# Grant a 10-second lease
@@ -790,9 +800,8 @@ The operational insight: every renewal is an etcd write. Raft, fsync, the whole 
 
 # Lease: the Kubernetes synthesis
 s = std_slide("Lease in Kubernetes: leader election", section_num=0, is_k8s=True)
-add_multiline(s, em(0.8), em(1.6), em(5.8), em(3.5), [
+add_multiline(s, em(0.8), em(1.6), em(11.5), em(3.0), [
     ("How do Kubernetes leaders work?", WHITE, True),
-    ("", WHITE, False),
     ("kube-scheduler and controller-manager use etcd leases", LIGHT_GRAY, False),
     ("to elect a single active leader at a time.", LIGHT_GRAY, False),
     ("", WHITE, False),
@@ -801,13 +810,13 @@ add_multiline(s, em(0.8), em(1.6), em(5.8), em(3.5), [
     ("▸ Namespace: kube-system / Object: Lease", LIGHT_GRAY, False),
 ], size=17, line_spacing=1.25)
 # Callout: the lease-fsync connection
-_lb = s.shapes.add_shape(MSO_SHAPE.RECTANGLE, em(0.8), em(4.8), em(11.5), em(1.3))
+_lb = s.shapes.add_shape(MSO_SHAPE.RECTANGLE, em(0.8), em(4.5), em(11.5), em(1.5))
 _lb.fill.solid()
 _lb.fill.fore_color.rgb = BLUE_BOX
 _lb.line.fill.solid()
 _lb.line.fill.fore_color.rgb = ORANGE
-_lb.line.width = Pt(_spt(2))
-add_multiline(s, em(1.0), em(4.9), em(11.1), em(1.1), [
+_lb.line.width = Pt(_spt_code(2))
+add_multiline(s, em(1.0), em(4.6), em(11.1), em(1.3), [
     ("Slow disk → lease renewal delayed → scheduler loses leadership", ON_DARK, True),
     ("→ spurious control plane re-election — caused by a disk, not a bug", ON_DARK, False),
     ("etcd performance affects every layer above it.", ORANGE, True),
@@ -857,7 +866,7 @@ _arch_ldr.fill.solid()
 _arch_ldr.fill.fore_color.rgb = RGBColor(0x0D, 0x16, 0x28)
 _arch_ldr.line.fill.solid()
 _arch_ldr.line.fill.fore_color.rgb = ORANGE
-_arch_ldr.line.width = Pt(_spt(2))
+_arch_ldr.line.width = Pt(_spt_code(2))
 add_text(s, em(7.45), em(2.80), em(4.60), em(0.38), "LEADER", size=12, color=ORANGE, bold=True, align=PP_ALIGN.CENTER)
 
 # Leader internals
@@ -930,22 +939,20 @@ The safety guarantee: no two leaders in the same term, and committed entries are
 
 # BoltDB in 60 seconds
 s = std_slide("BoltDB in 60 seconds", section_num=1)
-add_multiline(s, em(0.8), em(1.6), em(5.8), em(5), [
+add_multiline(s, em(0.8), em(1.6), em(5.8), em(4.7), [
     ("Embedded B+ tree", ORANGE, True),
-    ("Pure Go · no external process · single file on disk", LIGHT_GRAY, False),
+    ("Pure Go · single file on disk", LIGHT_GRAY, False),
     ("Backup etcd = copy this file", GRAY, False),
     ("", WHITE, False),
     ("Memory-mapped I/O", ORANGE, True),
-    ("DB file mapped directly into virtual memory via mmap", LIGHT_GRAY, False),
-    ("Reads served from OS page cache — no syscall overhead", GRAY, False),
+    ("Reads from OS page cache — no syscall overhead", LIGHT_GRAY, False),
     ("", WHITE, False),
     ("Serialized writes", ORANGE, True),
-    ("One write transaction at a time", LIGHT_GRAY, False),
-    ("Not a real constraint: Raft already serializes writes through the leader", GRAY, False),
+    ("One write tx at a time (Raft already serializes)", LIGHT_GRAY, False),
     ("", WHITE, False),
     ("Buckets", ORANGE, True),
-    ("Namespaces for keys · etcd uses separate buckets for keys, revisions, leases", LIGHT_GRAY, False),
-], size=17, line_spacing=1.2)
+    ("Namespaces: keys, revisions, leases in separate buckets", LIGHT_GRAY, False),
+], size=16, line_spacing=1.15)
 add_code_block(s, em(7.0), em(1.6), em(5.5), em(2.8),
 """# The db file on disk
 /var/lib/etcd/member/snap/db
@@ -1010,8 +1017,8 @@ Important: BoltDB does NOT fsync on every individual etcd write. It batches comm
 This is why wal_fsync_duration_seconds is THE metric — it's the per-write latency bottleneck.
 
 Deep dive (Chinese): frankma.me/posts/database/boltdb/""")
-add_text(s, em(0.8), em(6.3), em(5.8), em(0.3),
-         "Deep dive: frankma.me/posts/database/boltdb", size=11, color=GRAY)
+add_text(s, em(0.8), em(6.5), em(5.8), em(0.3),
+         "Deep dive: frankma.me/posts/database/boltdb", size=12, color=GRAY)
 
 # BoltDB: data layout
 s = std_slide("BoltDB: how etcd uses it", section_num=1)
@@ -1119,7 +1126,7 @@ _rev_bdb.fill.solid()
 _rev_bdb.fill.fore_color.rgb = CODE_BG
 _rev_bdb.line.fill.solid()
 _rev_bdb.line.fill.fore_color.rgb = ORANGE
-_rev_bdb.line.width = Pt(_spt(2))
+_rev_bdb.line.width = Pt(_spt_code(2))
 add_text(s, em(7.15), em(1.87), em(5.10), em(0.40), "BoltDB  —  /mykey", size=12, color=ORANGE, bold=True, align=PP_ALIGN.CENTER)
 
 # Revision rows
@@ -1128,7 +1135,7 @@ _dbox(s, 7.30, 3.06, 4.80, 0.60, "rev 101     \"v2\"", _OLD_BG, GRAY, size=12)
 
 # Compaction boundary line
 _cl = _dline(s, 6.90, 3.78, 12.50, 3.78, YELLOW)
-_cl.line.width = Pt(_spt(2.5))
+_cl.line.width = Pt(_spt_code(2.5))
 
 # Current revision row — centered between the compaction line and the container bottom
 _dbox(s, 7.30, 4.00, 4.80, 0.60, "rev 102     \"v3\"   ★", DARK_GREEN, ON_CODE, size=12)
@@ -1327,7 +1334,7 @@ _wp_ldr.fill.solid()
 _wp_ldr.fill.fore_color.rgb = RGBColor(0x0D, 0x16, 0x28)
 _wp_ldr.line.fill.solid()
 _wp_ldr.line.fill.fore_color.rgb = ORANGE
-_wp_ldr.line.width = Pt(_spt(2))
+_wp_ldr.line.width = Pt(_spt_code(2))
 add_text(s, em(3.25), em(2.72), em(4.40), em(0.40), "LEADER", size=13, color=ORANGE, bold=True, align=PP_ALIGN.CENTER)
 
 # WAL sub-box
@@ -1370,16 +1377,15 @@ If your P99 WAL fsync is 50ms, your P99 write latency is at least 50ms. If it st
 
 # Benchmark
 s = std_slide("Benchmark and disk health", section_num=3, is_demo=True)
-add_code_block(s, em(0.8), em(1.6), em(5.8), em(4.7),
+add_code_block(s, em(0.8), em(1.6), em(5.8), em(4.2),
 """# 1. Purpose-built WAL fsync benchmark
-$ docker run --volume /var/lib/etcd:/var/lib/etcd:Z \\
+$ docker run \\
+    --volume /var/lib/etcd:/var/lib/etcd:Z \\
     quay.io/openshift-scale/etcd-perf
-# Tests actual fsync latency, not throughput
 
 # 2. etcd's built-in perf check
 $ etcdctl check perf --load="s"
 PASS: Throughput is 150 writes/s
-PASS: Slowest request took 0.05s
 
 # 3. Quick fsync probe (run anywhere)
 $ time etcdctl put /test "probe"
@@ -1398,8 +1404,8 @@ add_multiline(s, em(6.8), em(2.4), em(5.8), em(2.3), [
     ("Longhorn              2 – 10 ms", YELLOW, False),
     ("GlusterFS/NFS/Lustre      FAIL", RED, False),
 ], size=15, line_spacing=1.2, font_name="Cascadia Code")
-add_text(s, em(6.8), em(4.9), em(5.8), em(0.3),
-         "kubedo.com/fsync-latency-etcd-benchmark", size=11, color=GRAY)
+add_text(s, em(0.8), em(6.0), em(5.8), em(0.3),
+         "kubedo.com/fsync-latency-etcd-benchmark", size=12, color=GRAY)
 add_multiline(s, em(6.8), em(5.2), em(5.8), em(1.2), [
     ("Never run etcd on:", RED, True),
     ("▸ MicroSD cards (etcd docs warn explicitly)", LIGHT_GRAY, False),
@@ -1432,30 +1438,29 @@ Disk isn't the only hidden performance tax. There's another one that catches peo
 
 # Auth and RBAC
 s = std_slide("Auth and RBAC: the hidden latency tax", section_num=3)
-add_multiline(s, em(0.8), em(1.6), em(11.5), em(3.0), [
+add_multiline(s, em(0.8), em(1.6), em(11.5), em(3.2), [
     ("etcd has built-in RBAC: users, roles, key-prefix permissions", LIGHT_GRAY, False),
     ("Two auth methods: password (bcrypt) or TLS client cert", LIGHT_GRAY, False),
     ("Two token types: simple (server-validated) or jwt (stateless)", LIGHT_GRAY, False),
     ("", WHITE, False),
     ("The performance trap:", RED, True),
-    ("▸ bcrypt: ~100 ms per password hash — every token renewal", LIGHT_GRAY, False),
-    ("▸ simple tokens: re-auth hits etcd on every TTL expiry — bottleneck under load", RED, False),
-    ("▸ jwt tokens: no etcd lookup on renewal → always prefer jwt", GREEN, False),
-    ("▸ Auth enabled with simple tokens can reduce throughput by 30–50%", YELLOW, True),
-], size=17, line_spacing=1.25)
+    ("▸ bcrypt: ~100 ms per hash — every token renewal", LIGHT_GRAY, False),
+    ("▸ simple tokens: re-auth on every TTL expiry", RED, False),
+    ("▸ jwt tokens: no etcd lookup → always prefer jwt", GREEN, False),
+    ("▸ simple tokens can reduce throughput by 30–50%", YELLOW, True),
+], size=16, line_spacing=1.2)
 # Kubernetes callout box
-_ab = s.shapes.add_shape(MSO_SHAPE.RECTANGLE, em(0.8), em(4.8), em(11.5), em(1.4))
+_ab = s.shapes.add_shape(MSO_SHAPE.RECTANGLE, em(0.8), em(5.3), em(11.5), em(1.2))
 _ab.fill.solid()
 _ab.fill.fore_color.rgb = BLUE_BOX
 _ab.line.fill.solid()
 _ab.line.fill.fore_color.rgb = ORANGE
-_ab.line.width = Pt(_spt(1.5))
-add_multiline(s, em(1.0), em(4.9), em(11.1), em(1.2), [
+_ab.line.width = Pt(_spt_code(1.5))
+add_multiline(s, em(1.0), em(5.4), em(11.1), em(1.0), [
     ("Kubernetes does not enable etcd auth.", ORANGE, True),
-    ("kube-apiserver is the auth boundary — it connects via TLS client cert.", LIGHT_GRAY, False),
-    ("Enabling etcd auth on a K8s cluster adds latency for no security gain.", GRAY, False),
-    ("If you run shared etcd (non-K8s), use jwt tokens + cert-based auth.", GREEN, False),
-], size=14, line_spacing=1.15)
+    ("kube-apiserver connects via TLS client cert. Enabling auth adds latency for no gain.", LIGHT_GRAY, False),
+    ("Shared etcd? Use jwt tokens + cert-based auth.", GREEN, False),
+], size=14, line_spacing=1.1)
 add_notes(s, """etcd has its own RBAC system, completely separate from Kubernetes RBAC.
 
 The performance impact is what matters here. Password auth uses bcrypt — intentionally slow, ~100ms per hash. With simple tokens, every TTL expiry triggers a re-auth that hits etcd. Under load, this becomes a write bottleneck. jwt tokens are stateless: sign once, validate locally. Always use jwt in production.
@@ -1571,7 +1576,7 @@ add_text(s, em(7.20), em(4.10), em(1.90), em(0.35), "NEW LEADER", size=10, color
 add_text(s, em(7.20), em(4.45), em(1.90), em(0.35), "✓ quorum 3/5", size=11, color=GREEN, align=PP_ALIGN.CENTER)
 # Partition line
 _pl = _dline(s, 9.70, 1.50, 9.70, 4.80, RED)
-_pl.line.width = Pt(_spt(3))
+_pl.line.width = Pt(_spt_code(3))
 add_text(s, em(8.90), em(4.85), em(1.60), em(0.30), "PARTITION", size=9, color=RED, bold=True, align=PP_ALIGN.CENTER)
 # Minority side (2 nodes)
 _dbox(s, 10.50, 2.20, 1.50, 0.55, "etcd1", RGBColor(0x40, 0x20, 0x20), RED, size=12, bold=True)
@@ -1621,17 +1626,16 @@ $ etcdctl put /test "hello"
 
 # Restore
 $ docker start etcd1 etcd2""", size=12)
-add_multiline(s, em(6.7), em(1.6), em(6.0), em(2.8), [
+add_multiline(s, em(6.7), em(1.6), em(6.0), em(3.5), [
     ("1 node down (2/3 alive):", GREEN, True),
     ("▸ Election in ~1s, writes resume", LIGHT_GRAY, False),
     ("▸ Clients see a brief blip (~500ms)", GRAY, False),
-    ("", WHITE, False),
     ("2 nodes down (1/3 alive):", RED, True),
     ("▸ No quorum → no writes, no linearizable reads", LIGHT_GRAY, False),
     ("▸ Cluster is alive but frozen", LIGHT_GRAY, False),
     ("▸ All watchers stop receiving events", LIGHT_GRAY, False),
 ], size=16, line_spacing=1.25)
-add_multiline(s, em(6.7), em(4.8), em(6.0), em(2.0), [
+add_multiline(s, em(6.7), em(4.3), em(6.0), em(1.5), [
     ("Serializable reads still work", YELLOW, True),
     ("(local state, possibly stale)", GRAY, False),
     ("Kubernetes always uses linearizable.", GRAY, False),
@@ -1677,7 +1681,7 @@ add_multiline(s, em(0.8), em(1.6), em(5.8), em(2.8), [
     ("  a full snapshot instead", LIGHT_GRAY, False),
     ("▸ Either way: no operator action needed", GREEN, False),
 ], size=16, line_spacing=1.3)
-add_multiline(s, em(0.8), em(4.5), em(5.8), em(1.8), [
+add_multiline(s, em(0.8), em(4.8), em(5.8), em(1.5), [
     ("Data directory wiped or corrupted", RED, True),
     ("Does NOT self-heal:", LIGHT_GRAY, False),
     ("▸ No Raft state — can't prove identity", LIGHT_GRAY, False),
