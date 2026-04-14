@@ -319,7 +319,7 @@ def section_slide(section_title, section_num, subtitle=""):
 # ═══════════════════════════════════════════════════════
 s = prs.slides.add_slide(prs.slide_layouts[_LAYOUT_TITLE])
 # etcd logo — centered behind all text (add first for z-order)
-_etcd_logo = s.shapes.add_picture('etcd-logo.png', em(4.5), em(0.8), em(4.3))
+_etcd_logo = s.shapes.add_picture('etcd-logo.png', em(4.14), em(0.8), em(5.05))
 # Set ~80% transparent so text stays readable
 _ns_p = 'http://schemas.openxmlformats.org/presentationml/2006/main'
 _blipFill = _etcd_logo._element.find(f'{{{_ns_p}}}blipFill')
@@ -350,9 +350,11 @@ add_text(s, em(0.45), em(5.2), em(12.4), em(0.5),
          "Nicola Racco  ·  Cloud Native Architect & CTO", size=18, color=GRAY, align=PP_ALIGN.CENTER)
 add_notes(s, """Good morning everyone. My name is Nicola Racco, I'm Cloud Native Architect and CTO at CoNDENSE.tech.
 
-Last year I watched a 200-node Kubernetes cluster go completely read-only. Deployments frozen. Pods not scheduling. Every controller retrying in a loop. The root cause? etcd hit its 2 GB storage quota — because nobody had configured compaction. One number, one oversight, total outage.
+Some of you are probably here because you heard about etcd when reading about some Kubernetes-related topic, but you still don't really know what it does. Some others are here because they are so unfortunate to know exactly what etcd does — and have been woken up at 3am more than once because of it.
 
-That's what this talk is about. Not the textbook definition of etcd — the parts that burn you in production.
+Before we start — the name. etcd is pronounced "et-see-dee". The "etc" comes from et cetera — like the /etc directory in Unix, where system configuration lives. The "d" stands for distributed. It's essentially a distributed configuration daemon. And it's the plumbing on which Kubernetes has been built — the single source of truth for your entire cluster state. Full disclosure: I keep saying it wrong myself, even knowing how it should be pronounced. You'll probably hear me say "et-cee-dee" at least once today.
+
+This talk is about the internals, the failure modes, the things that burn you in production. We'll cover Kubernetes along the way, but only in relation to how it uses etcd. The focus is on understanding how etcd works under the hood.
 
 Live demos throughout. Everything runs on a three-node cluster in Docker. You can reproduce it tonight.
 
@@ -384,21 +386,13 @@ for myth in myths:
     add_text(s, em(1.1), y, em(11.8), row_h, myth, size=22, color=LIGHT_GRAY)
     y += row_h
 
-add_notes(s, """How many of you have hit the 2 GB alarm in production? [pause] About a third of the room — that's typical.
+add_notes(s, """Before diving into the things they don't teach you, let's cover the things they teach instead.
 
-[Pause on each myth. Let the audience read it before you comment.]
+A quick Google search — especially around common etcd problems — will show you how many misconceptions are out there. etcd is a very underrated system. It's common to hear "it's the weakest link in Kubernetes." People treat it like a black box that should just work, and when it doesn't, the advice is often wrong.
 
-"Kubernetes handles etcd for you." True for managed clusters, until it isn't. When etcd goes down, the expectation is that you know what to do. If you self-host, you're fully responsible. This myth is behind the majority of etcd production outages.
+[Pause on each myth. Let the audience read them.]
 
-"More etcd nodes = more performance." Actually the opposite. Every write must be acknowledged by a quorum. Going from 3 to 5 nodes slows write throughput by about 5%.
-
-"Just bump --quota-backend-bytes to 8 GB." The most common Stack Overflow answer. It treats the symptom. The database is growing because compaction isn't running. Making the bucket bigger just delays the explosion.
-
-"Disk I/O doesn't matter — it's mostly reads." etcd is far more sensitive to disk performance than people expect — the consequences go beyond slow writes.
-
-These aren't edge cases. Each one has caused real production incidents.
-
-Before we go further — a question some of you are probably thinking about.""")
+Every one of these is something you'll find on Stack Overflow or in blog posts. And every one of them has caused real production incidents. By the end of this talk, you'll know exactly why each one is wrong.""")
 
 # ═══════════════════════════════════════════════════════
 #  SLIDE — But isn't etcd being replaced?
@@ -433,15 +427,15 @@ add_multiline(s, em(8.7), em(3.5), em(3.4), em(2.4), [
     ("AKS control plane runs etcd.", ON_DARK, False),
     ("Kine covers edge and dev.", _SH_LGRAY, False),
 ], size=14, line_spacing=1.2)
-add_notes(s, """I get this question every time. Let's address it up front.
+add_notes(s, """And I saved the worst for a dedicated slide. You've probably heard it: "don't use etcd, switch to Postgres." Or "etcd is being replaced."
 
-The Kubernetes steering committee has discussed making the storage backend pluggable. The core question isn't "is etcd bad" — it's "should Kubernetes be storage-backend-agnostic?"
+The Kubernetes steering committee has discussed making the storage backend pluggable. But the question was never "is etcd bad" — it was "should Kubernetes be storage-backend-agnostic?"
 
-Kine implements the etcd gRPC API and translates calls to SQL. k3s uses it with SQLite in single-server mode — useful for edge devices, CI environments. In HA mode, k3s uses embedded etcd.
+Kine exists — it implements the etcd gRPC API and translates calls to SQL. k3s uses it with SQLite for single-node setups, edge devices, CI. But in HA mode? k3s uses embedded etcd.
 
-But the reality: every kubeadm cluster, every EKS, GKE, and AKS control plane — etcd. The discussion is about long-term flexibility, not an active migration.
+The reality: every kubeadm cluster, every EKS, GKE, and AKS control plane runs etcd. This is about long-term architectural flexibility, not an active migration.
 
-So no, etcd is not being replaced. That's why we're here. Now let me show you what it actually is.""")
+So no. etcd is not being replaced. Now let me show you what it actually is.""")
 
 # ═══════════════════════════════════════════════════════
 #  SLIDE — What is etcd?
@@ -845,7 +839,7 @@ add_multiline(s, em(0.8), em(1.6), em(5.8), em(5), [
     ("Log replicated with Raft consensus", WHITE, True),
     ("", WHITE, False),
     ("▸ Write-Ahead Log (WAL)", LIGHT_GRAY, False),
-    ("    Every write goes to disk first (fsync)", GRAY, False),
+    ("    Every write goes to disk first", GRAY, False),
     ("", WHITE, False),
     ("▸ BoltDB backend", LIGHT_GRAY, False),
     ("    B+ tree — the persistent storage", GRAY, False),
@@ -870,8 +864,8 @@ _arch_ldr.line.width = Pt(_spt_code(2))
 add_text(s, em(7.45), em(2.80), em(4.60), em(0.38), "LEADER", size=12, color=ORANGE, bold=True, align=PP_ALIGN.CENTER)
 
 # Leader internals
-_dbox(s, 7.60, 3.22, 4.30, 0.50, "WAL  (fdatasync)", DARK_ORANGE, ON_DARK, size=11)
-_dbox(s, 7.60, 3.82, 4.30, 0.50, "BoltDB  (B+ tree)", DARK_GREEN, ON_CODE, size=11)
+_dbox(s, 7.60, 3.22, 4.30, 0.50, "WAL", DARK_ORANGE, ON_DARK, size=11)
+_dbox(s, 7.60, 3.82, 4.30, 0.50, "BoltDB", DARK_GREEN, ON_CODE, size=11)
 _dbox(s, 7.60, 4.42, 4.30, 0.50, "In-Memory Index", BLUE_BOX, ON_DARK, size=11)
 
 # Raft replication label (drawn BEFORE arrows so it's behind them, with bg)
@@ -917,15 +911,10 @@ add_multiline(s, em(7.0), em(1.6), em(5.5), em(4.7), [
     ("Followers reset their election timer on each one", LIGHT_GRAY, False),
     ("", WHITE, False),
     ("If a follower doesn't hear from the leader", WHITE, True),
-    ("for 1000ms (election-timeout, default):", WHITE, False),
-    ("→ it assumes the leader is dead", YELLOW, False),
+    ("for 1000ms (default):", WHITE, False),
+    ("→ it assumes the leader is dead", WHITE, False),
     ("→ starts a new election", YELLOW, False),
     ("→ Raft term increments by 1", YELLOW, False),
-    ("", WHITE, False),
-    ("Why disk latency matters here:", ORANGE, True),
-    ("The leader must WAL-fsync + replicate", LIGHT_GRAY, False),
-    ("within the heartbeat interval.", LIGHT_GRAY, False),
-    ("Slow fsync → late heartbeat → false election", RED, False),
 ], size=16, line_spacing=1.1)
 add_notes(s, """Raft keeps all nodes synchronized. Three things matter operationally.
 
@@ -963,7 +952,7 @@ $ docker exec etcd1 sh -c \\
 
 -rw------- 1 root root 20.0K db""", size=13)
 # B+ tree image
-s.shapes.add_picture('b-plus-tree.png', em(7.0), em(4.5), em(5.5))
+s.shapes.add_picture('b-plus-tree.png', em(7.0), em(4.25), em(5.5))
 add_notes(s, """BoltDB is the component that causes most of the operational surprises in production.
 
 It's embedded in the etcd process — no external server, single file on disk. That file IS your database. When you take a snapshot, you're copying this file. When you restore, you're replacing this file.
@@ -983,24 +972,17 @@ add_multiline(s, em(0.8), em(1.6), em(5.8), em(5.0), [
     ("Copy-on-Write (COW):", ORANGE, True),
     ("Modified pages → written to NEW allocations", LIGHT_GRAY, False),
     ("Originals stay untouched until commit", GRAY, False),
-    ("", WHITE, False),
+], size=16, line_spacing=1.15)
+add_multiline(s, em(7.0), em(1.6), em(5.5), em(3.0), [
     ("Commit sequence:", ORANGE, True),
     ("① Spill dirty nodes to new pages + fdatasync", LIGHT_GRAY, False),
     ("② Write meta to the inactive slot + fsync", YELLOW, True),
     ("   ↑ this is the atomic commit point", GRAY, False),
     ("Crash before ②? New pages are just orphans.", GREEN, False),
-], size=16, line_spacing=1.15)
-add_multiline(s, em(7.0), em(1.6), em(5.5), em(3.0), [
-    ("Why this matters for operations:", ORANGE, True),
-    ("", WHITE, False),
-    ("The write hot path:", WHITE, True),
-    ("  WAL fdatasync  ← 1 fsync per write", YELLOW, False),
     ("", WHITE, False),
     ("BoltDB commits in batches (~100ms):", WHITE, True),
     ("  COW pages + meta fsync, amortized", LIGHT_GRAY, False),
     ("  across many writes in the batch", GRAY, False),
-    ("", WHITE, False),
-    ("WAL fsync latency = etcd write latency.", RED, True),
 ], size=17, line_spacing=1.2)
 add_notes(s, """BoltDB's crash safety relies on Copy-on-Write and dual meta pages.
 
@@ -1042,7 +1024,7 @@ _dline(s, 8.45, 2.35, 8.45, 2.85, ORANGE)
 _dbox(s, 7.2, 2.85, 2.5, 0.75, "In-memory index\n/mykey → rev 102", RGBColor(0x1A, 0x3A, 0x1A), ON_CODE, size=11)
 _dline(s, 8.45, 3.60, 8.45, 4.10, ORANGE)
 _dbox(s, 7.2, 4.10, 2.5, 0.75, "BoltDB\nrev 102 → value", DARK_GREEN, ON_CODE, size=11)
-add_text(s, em(9.85), em(3.15), em(2.8), em(0.4), "→  rev 102", size=12, color=ORANGE)
+add_text(s, em(9.85), em(3.05), em(2.8), em(0.4), "→  rev 102", size=12, color=ORANGE)
 add_notes(s, """This is the insight that resolves the architecture.
 
 BoltDB does not store data keyed by key name. It stores data keyed by revision number. When you PUT /mykey at revision 102, BoltDB stores: key=102, value=serialized KV pair. The key name "/mykey" is not in BoltDB's key space at all.
@@ -1169,7 +1151,7 @@ $ etcdctl endpoint status --write-out=json | jq '.[] | .Status.dbSize'
 2883584   # ~2.8 MB for ONE key!
 
 # Only ONE key exists:
-$ etcdctl get /demo/key --count-only
+$ etcdctl get /demo/key --write-out=fields --count-only
 1
 
 # But 6,000 revisions are all retained""", size=13)
@@ -1179,7 +1161,7 @@ add_notes(s, """Remember the write loop we launched at the start? Let's see what
 
 Two point eight megabytes. For one key. Five thousand revisions, all retained.
 
-[Run: etcdctl get /demo/key --count-only — shows "1", confirming a single key]
+[Run: etcdctl get /demo/key --write-out=fields --count-only — shows "1", confirming a single key]
 
 This is MVCC in action. Every write increments a global revision counter. etcd keeps every version until explicitly compacted.
 
@@ -1203,7 +1185,7 @@ add_multiline(s, em(0.8), em(1.6), em(5.8), em(4.7), [
     ("Recovery:", ORANGE, True),
     ("compact → defrag → alarm disarm", LIGHT_GRAY, False),
 ], size=17, line_spacing=1.25)
-add_code_block(s, em(6.9), em(1.6), em(5.9), em(4.8),
+add_code_block(s, em(6.4), em(1.6), em(6.4), em(4.8),
 """# quota: 3 MB — DB currently at ~2.8 MB
 # VALUE still set — keep writing...
 
@@ -1248,10 +1230,9 @@ add_multiline(s, em(0.8), em(1.6), em(5.8), em(3.2), [
     ("--auto-compaction-mode=periodic", GREEN, False),
     ("--auto-compaction-retention=5m", GREEN, False),
 ], size=17, line_spacing=1.2)
-add_code_block(s, em(7), em(1.6), em(5.5), em(4.7),
+add_code_block(s, em(5.9), em(1.6), em(6.6), em(4.7),
 """# 1. Compact up to current revision
-$ REV=$(etcdctl endpoint status \\
-  --write-out=json | \\
+$ REV=$(etcdctl endpoint status -w json | \\
   jq '.[0].Status.header.revision')
 $ etcdctl compact $REV
 
@@ -1357,7 +1338,8 @@ _dline(s, 7.75, 4.075, 9.00, 5.38, YELLOW)
 
 # Bottom insight
 add_multiline(s, em(0.80), em(6.25), em(11.50), em(0.55), [
-    ("Hot path: 1 WAL fdatasync per write  ·  BoltDB commits in batches (~100ms)  —  WAL latency IS your write latency", YELLOW, True),
+    ("Hot path: 1 WAL fdatasync per write  ·  BoltDB commits in batches (~100ms)", YELLOW, True),
+    ("WAL latency IS your write latency", YELLOW, True),
 ], size=13, line_spacing=1.2)
 add_notes(s, """Let's trace a single write, step by step.
 
@@ -1377,7 +1359,7 @@ If your P99 WAL fsync is 50ms, your P99 write latency is at least 50ms. If it st
 
 # Benchmark
 s = std_slide("Benchmark and disk health", section_num=3, is_demo=True)
-add_code_block(s, em(0.8), em(1.6), em(5.8), em(4.2),
+add_code_block(s, em(0.73), em(1.6), em(5.87), em(4.2),
 """# 1. Purpose-built WAL fsync benchmark
 $ docker run \\
     --volume /var/lib/etcd:/var/lib/etcd:Z \\
@@ -1396,13 +1378,13 @@ add_multiline(s, em(6.8), em(1.6), em(5.8), em(1.0), [
 ], size=16, line_spacing=1.3)
 add_multiline(s, em(6.8), em(2.4), em(5.8), em(2.3), [
     ("Storage backend       p99 fsync", ORANGE, True),
-    ("DRBD / LINSTOR         ~0.5 ms", GREEN, False),
-    ("Ceph RBD               ~0.6 ms", GREEN, False),
+    ("DRBD / LINSTOR          ~0.5 ms", GREEN, False),
+    ("Ceph RBD                ~0.6 ms", GREEN, False),
     ("Local NVMe          0.1 –  1 ms", GREEN, False),
     ("GCP PD SSD          0.5 –  1 ms", GREEN, False),
     ("EBS gp3               1 –  9 ms", YELLOW, False),
     ("Longhorn              2 – 10 ms", YELLOW, False),
-    ("GlusterFS/NFS/Lustre      FAIL", RED, False),
+    ("GlusterFS/NFS/Lustre       FAIL", RED, False),
 ], size=15, line_spacing=1.2, font_name="Cascadia Code")
 add_text(s, em(0.8), em(6.0), em(5.8), em(0.3),
          "kubedo.com/fsync-latency-etcd-benchmark", size=12, color=GRAY)
@@ -1610,10 +1592,10 @@ Let's now see node failures in action on our lab cluster.""")
 s = std_slide("Losing nodes: one, then two", section_num=4, is_demo=True)
 add_code_block(s, em(0.8), em(1.6), em(5.5), em(4.7),
 """# Phase 1: lose one node
-$ etcdctl endpoint health    # 3 healthy
-$ docker stop etcd1          # kill the leader
+$ etcdctl endpoint health # 3 healthy
+$ docker stop etcd1       # kill 1
 
-$ etcdctl endpoint status --write-out=table
+$ etcdctl endpoint status -w table
 # → New leader, raft term incremented
 $ etcdctl put /test "still working"
 # OK — quorum is 2/3, writes work ✓
@@ -1635,7 +1617,7 @@ add_multiline(s, em(6.7), em(1.6), em(6.0), em(3.5), [
     ("▸ Cluster is alive but frozen", LIGHT_GRAY, False),
     ("▸ All watchers stop receiving events", LIGHT_GRAY, False),
 ], size=16, line_spacing=1.25)
-add_multiline(s, em(6.7), em(4.3), em(6.0), em(1.5), [
+add_multiline(s, em(6.7), em(4.87), em(6.0), em(1.5), [
     ("Serializable reads still work", YELLOW, True),
     ("(local state, possibly stale)", GRAY, False),
     ("Kubernetes always uses linearizable.", GRAY, False),
@@ -1687,15 +1669,13 @@ add_multiline(s, em(0.8), em(4.8), em(5.8), em(1.5), [
     ("▸ No Raft state — can't prove identity", LIGHT_GRAY, False),
     ("▸ Cluster waits for it — writes may hang", LIGHT_GRAY, False),
 ], size=15, line_spacing=1.2)
-add_code_block(s, em(6.9), em(1.6), em(6.0), em(4.7),
+add_code_block(s, em(6.4), em(1.35), em(6.5), em(4.95),
 """# 1. Wipe etcd2's data dir
-$ docker compose rm -sv etcd2
-$ docker compose up -d etcd2
+$ docker stop etcd2 && rm -rf etcd2-data
 
-# member list shows config, not process health
+# member shows config, not process health
 # broken node still shows as "started"
-$ etcdctl --endpoints=http://localhost:2379 \\
-    member list
+$ etcdctl member list
 # abc123, started, etcd2, ...
 
 # 2. Remove the ghost member
@@ -1705,7 +1685,8 @@ $ etcdctl member remove abc123
 $ etcdctl member add etcd2 \\
     --peer-urls=http://etcd2:2380
 
-# 4. Restart (--initial-cluster-state=existing)
+# 4. Change config: new → existing
+$ sed -i "s/cluster-state=new/cluster-state=existing/"
 $ docker compose up -d etcd2""", size=12)
 add_notes(s, """In our previous demos, nodes kept their data directories. That's the easy case — Raft replays missing entries, or if too much has been compacted, the leader sends a full snapshot. Fully automatic, no operator action needed.
 
@@ -1734,29 +1715,27 @@ Everything you need to keep etcd healthy: backups, tuning, upgrades, metrics, an
 # Snapshot save/restore + automation
 s = std_slide("Snapshot: backup and restore", section_num=5, is_demo=True)
 add_code_block(s, em(0.8), em(1.6), em(11.5), em(4.7),
-"""# 1. BACKUP
-$ etcdctl --endpoints=http://localhost:2379 \\
+"""# 1. BACKUP — snapshot save needs a single endpoint
+$ env -u ETCDCTL_ENDPOINTS \\
+    etcdctl --endpoints=http://localhost:2379 \\
     snapshot save etcd-snap.db
 Snapshot saved at etcd-snap.db
 
-$ etcdutl snapshot status \\
-    etcd-snap.db --write-out=table
+$ etcdutl snapshot status etcd-snap.db --write-out=table
 # hash, revision, total keys, total size
 
 # 2. SIMULATE DISASTER
 $ docker compose down -v   # wipe all data
 
 # 3. RESTORE
-$ etcdutl snapshot restore etcd-snap.db \\
-    --data-dir=./etcd1-data
+$ etcdutl snapshot restore etcd-snap.db --data-dir=./etcd1-data
 
 # ⚠️  WARNING:
 # - New cluster ID generated
-# - All members must be restored
-#   from the same snapshot""", size=12)
+# - All members must be restored from the same snapshot""", size=12)
 add_notes(s, """A snapshot is a consistent point-in-time copy of the entire etcd database. One command.
 
-[Run: etcdctl --endpoints=http://localhost:2379 snapshot save etcd-snap.db]
+[Run: env -u ETCDCTL_ENDPOINTS etcdctl --endpoints=http://localhost:2379 snapshot save etcd-snap.db]
 [Run: etcdutl snapshot status --write-out=table]
 
 Hash for integrity verification, revision at backup time, total keys, file size. These numbers tell you whether the snapshot is complete before you ever need to restore from it.
@@ -1787,11 +1766,10 @@ add_multiline(s, em(0.8), em(1.6), em(5.8), em(5.0), [
     ("4.  Upgrade followers first, leader last", LIGHT_GRAY, False),
     ("5.  Health-check between each step", LIGHT_GRAY, False),
 ], size=18, line_spacing=1.35)
-add_code_block(s, em(7.0), em(1.6), em(5.5), em(5.0),
-"""# Per-member procedure:
-
-# 1. Snapshot
-$ etcdctl --endpoints=http://localhost:2379 \\
+add_code_block(s, em(5.65), em(1.6), em(6.85), em(5.0),
+"""# 1. Snapshot
+$ env -u ETCDCTL_ENDPOINTS \\
+    etcdctl --endpoints=http://localhost:2379 \\
     snapshot save pre-upgrade.db
 
 # 2. Health check
@@ -1845,8 +1823,9 @@ add_multiline(s, em(7.0), em(2.05), em(5.8), em(4.6), [
     ("6.  Restore from snapshot  ← last resort", RED, True),
 ], size=14, line_spacing=1.2)
 
-add_multiline(s, em(0.8), em(6.4), em(11.5), em(0.40), [
-    ("kube-prometheus-stack ships etcd alerts out of the box  ·  github.com/prometheus-community/helm-charts", GRAY, False),
+add_multiline(s, em(0.8), em(5.835), em(11.5), em(0.60), [
+    ("kube-prometheus-stack ships etcd alerts out of the box", GRAY, False),
+    ("github.com/prometheus-community/helm-charts", GRAY, False),
 ], size=13, line_spacing=1.2)
 add_notes(s, """Four metrics that should have alerts before anything else.
 
@@ -1867,8 +1846,6 @@ If you're on kube-prometheus-stack, etcd alert rules are included — just make 
 # Tuning etcd for slow disks and networks
 s = std_slide("Tuning etcd for slow disks and networks", section_num=5)
 add_multiline(s, em(0.8), em(1.6), em(5.8), em(5.2), [
-    ("Slow disk?", ORANGE, True),
-    ("", WHITE, False),
     ("--heartbeat-interval", GREEN, False),
     ("  Default: 100ms. Increase to 250-500ms", LIGHT_GRAY, False),
     ("  if p99 WAL fsync > 10ms", GRAY, False),
@@ -1886,12 +1863,6 @@ add_multiline(s, em(0.8), em(1.6), em(5.8), em(5.2), [
     ("  Lower = less latency, more fsyncs", GRAY, False),
 ], size=15, line_spacing=1.1)
 add_multiline(s, em(7.0), em(1.6), em(5.8), em(5.2), [
-    ("Slow / unreliable network?", ORANGE, True),
-    ("", WHITE, False),
-    ("Same heartbeat + election tuning applies:", LIGHT_GRAY, False),
-    ("high RTT between peers ≈ slow disk from", LIGHT_GRAY, False),
-    ("Raft's perspective", GRAY, False),
-    ("", WHITE, False),
     ("--max-request-bytes", GREEN, False),
     ("  Default: 1.5 MB. Cap per-request size", LIGHT_GRAY, False),
     ("  to avoid large values blocking replication", GRAY, False),
@@ -2034,3 +2005,11 @@ output = "etcd101_codemotion_2026.pptx"
 prs.save(output)
 print(f"✅ Presentation saved: {output}")
 print(f"   {len(prs.slides)} slides generated")
+
+# Save a second copy without speaker notes
+output_no_notes = "etcd101_codemotion_2026_no_notes.pptx"
+for slide in prs.slides:
+    if slide.has_notes_slide:
+        slide.notes_slide.notes_text_frame.clear()
+prs.save(output_no_notes)
+print(f"✅ Presentation saved: {output_no_notes} (no speaker notes)")
