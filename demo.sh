@@ -76,15 +76,8 @@ wait
 pe "etcdctl endpoint status --write-out=json | jq"
 
 
-# ─── [2] The basics: put, get, watch ────────────────────────
+# ─── [2] The basics: put, get ──────────────────────────────
 section
-
-# Disable job control notifications so killing the watch is silent
-run 'set +m'
-run 'etcdctl watch /app/ --prefix &'
-run 'WATCH_PID=$!'
-run 'disown'
-run 'sleep 0.3'
 
 pe 'etcdctl put /app/config "{\"port\":8080}"'
 wait
@@ -93,9 +86,6 @@ wait
 pe "etcdctl get /app/ --prefix --keys-only"
 wait
 pe "etcdctl del /app/config"
-wait
-
-run '{ kill $WATCH_PID; } 2>/dev/null'
 
 
 # ─── [3] Leases: TTL-based key expiration ───────────────────
@@ -117,7 +107,7 @@ run 'sleep 11'
 pe 'etcdctl get /service/web1'
 
 
-# ─── [4] Fill 6,000 keys (run, then go back to slides) ──────
+# ─── [4] Fill 6,000 keys (then go back to slides) ──────────
 section
 
 pe 'VALUE=$(head -c 256 /dev/urandom | base64)'

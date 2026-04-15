@@ -612,7 +612,7 @@ Back to our lab — let's explore what we've got.""")
 
 # Demo: Getting to know our cluster
 s = std_slide("Getting to know our cluster", section_num=0, is_demo=True)
-add_code_block(s, em(0.8), em(1.6), em(11.5), em(2.5),
+add_code_block(s, em(0.8), em(1.6), em(11.5), em(4.7),
 """$ etcdctl endpoint status --write-out=table
 
 +----------------+------------------+---------+---------+-----------+...
@@ -621,34 +621,21 @@ add_code_block(s, em(0.8), em(1.6), em(11.5), em(2.5),
 | 127.0.0.1:2379 | 8e9e05c52164694d |  3.6.x  |  20 kB  |   true    |...
 | 127.0.0.1:2381 | ...              |  3.6.x  |  20 kB  |   false   |...
 | 127.0.0.1:2383 | ...              |  3.6.x  |  20 kB  |   false   |...
-+----------------+------------------+---------+---------+-----------+...""", size=13)
-add_code_block(s, em(0.8), em(4.2), em(11.5), em(2.2),
-"""# While we talk theory, let's stress the cluster in the background:
-$ VALUE=$(head -c 256 /dev/urandom | base64)
-$ for i in $(seq 1 6000); do
-    etcdctl put /demo/key "${VALUE}-${i}"
-  done &
-# ↑ writing the same key 6,000 times — we'll check the result later""", size=13)
++----------------+------------------+---------+---------+-----------+...
+
+# Observe: leader, raft term, raft index, db size""", size=13)
 add_notes(s, """etcdctl endpoint status with table output gives us a complete picture in one command.
 
 Endpoint, member ID, version, database size, who is the leader — and in the full output, the Raft term and Raft index.
 
-The term starts at 1 and increments with every leader election. A rising term in production means instability. The index is the Raft log length — how many operations have committed. A large divergence between nodes means one is lagging.
-
 [Run: etcdctl endpoint status --write-out=table]
+[Run: etcdctl endpoint status --write-out=json | jq]
 
-Notice the DB SIZE column — about 20KB for a fresh cluster.
-
-Now launch the write loop in the background. We're going to write the same key 6,000 times with a ~256 byte value. By the time we reach the revision model slides, it'll be done and we can see what happened to the DB size.
-
-[Run: VALUE=$(head -c 256 /dev/urandom | base64)]
-[Run: for i in $(seq 1 6000); do etcdctl put /demo/key "${VALUE}-${i}"; done &]
-
-Let it run. While it runs, let me show you the four primitives you'll use throughout the talk.""")
+Notice the DB SIZE column — about 20KB for a fresh cluster. Remember that number.""")
 
 # Basic etcd commands
-s = std_slide("The basics: put, get, watch", section_num=0, is_demo=True)
-add_code_block(s, em(0.8), em(1.6), em(5.8), em(4.7),
+s = std_slide("The basics: put, get", section_num=0, is_demo=True)
+add_code_block(s, em(0.8), em(1.6), em(11.5), em(4.7),
 """# PUT — write a key
 $ etcdctl put /app/config '{"port":8080}'
 OK
@@ -664,32 +651,57 @@ $ etcdctl get /app/ --prefix --keys-only
 
 # DELETE
 $ etcdctl del /app/config""", size=13)
-add_code_block(s, em(7.0), em(1.6), em(5.5), em(4.7),
-"""# WATCH — push notifications
-# Terminal 1:
-$ etcdctl watch /app/ --prefix
-# ... blocks, waiting for events ...
+add_notes(s, """Put and get — familiar. But prefix queries are the key: one GET /app/ --prefix returns everything under a path. This is how Kubernetes organizes its entire state tree.
 
-# Terminal 2:
-$ etcdctl put /app/config '{"port":9090}'
+[Run: etcdctl put, get, get --prefix, del]""")
 
-# → Terminal 1 instantly shows:
-#   PUT  /app/config  {"port":9090}
+# Lease: the etcd primitive
+s = std_slide("Leases: TTL-based key expiration", section_num=0, is_demo=True)
+add_multiline(s, em(0.8), em(1.6), em(5.8), em(4.5), [
+    ("What is a Lease?", ORANGE, True),
+    ("A TTL handle that you attach keys to.", LIGHT_GRAY, False),
+    ("Lease expires → keys deleted automatically.", LIGHT_GRAY, False),
+    ("", WHITE, False),
+    ("The lifecycle:", ORANGE, True),
+    ("1.  Grant a lease with a TTL", LIGHT_GRAY, False),
+    ("2.  Attach keys to it (put --lease=...)", LIGHT_GRAY, False),
+    ("3.  Renew periodically to keep it alive", LIGHT_GRAY, False),
+    ("4.  Stop renewing → keys vanish", RED, False),
+    ("", WHITE, False),
+    ("Use cases: distributed locks, leader election,", GRAY, False),
+    ("service registration, session keep-alive", GRAY, False),
+], size=17, line_spacing=1.15)
+add_code_block(s, em(7.0), em(1.6), em(5.5), em(3.8),
+"""# Grant a 10-second lease
+$ etcdctl lease grant 10
+lease 694d8257013fff05 granted with TTL(10s)
 
-# No polling. etcd pushes every change
-# to all subscribers in real time.""", size=13)
-add_notes(s, """Let's get our hands dirty. Three operations that make etcd more than a key-value store.
+# Attach a key to the lease
+$ etcdctl put /service/web1 "alive" \\
+    --lease=694d8257013fff05
 
-[Run: etcdctl put /app/config '{"port":8080}']
-[Run: etcdctl get /app/config]
+# Renew it (or let it expire)
+$ etcdctl lease keep-alive 694d8257013fff05
 
-Put and get — familiar. But prefix queries are the key: one GET /app/ --prefix returns everything under a path. This is how Kubernetes organizes its entire state tree.
+# After TTL expires: key is gone
+$ etcdctl get /service/web1
+# (empty)""", size=12)
+add_multiline(s, em(7.0), em(5.5), em(5.5), em(0.8), [
+    ("Key insight:", ORANGE, True),
+    ("Every renewal is an etcd write.", YELLOW, False),
+    ("It goes through Raft. It fsyncs to WAL.", GRAY, False),
+], size=14, line_spacing=1.1)
+add_notes(s, """The second coordination primitive: Leases.
 
-[Open a second terminal]
-[Terminal 1: etcdctl watch /app/ --prefix]
-[Terminal 2: etcdctl put /app/config '{"port":9090}']
+[Run: etcdctl lease grant 10]
+[Run: etcdctl put /service/web1 "alive" --lease=...]
+[Wait 10 seconds, then: etcdctl get /service/web1 — empty]
 
-Watch — the event appears instantly. No polling. That's how etcd works as a key-value store. But what does this look like in Kubernetes?""")
+A Lease is a TTL handle. Attach keys, renew periodically. Stop renewing — process crashes, network partition, slow disk — the keys vanish automatically.
+
+No ZooKeeper, no Redis, no custom protocol. The etcd client library wraps this into a few lines of Go.
+
+The operational insight: every renewal is an etcd write. Raft, fsync, the whole path. If your disk is slow, renewals are slow.""")
 
 # Kubernetes keys — what's actually stored
 s = std_slide("Exploring /registry/", section_num=0, is_k8s=True)
@@ -744,54 +756,6 @@ If a controller lags behind the compaction point, etcd closes the stream with Er
 
 Watch is the first coordination primitive. The second one is leases.""")
 
-# Lease: the etcd primitive
-s = std_slide("Leases: TTL-based key expiration", section_num=0, is_demo=True)
-add_multiline(s, em(0.8), em(1.6), em(5.8), em(4.5), [
-    ("What is a Lease?", ORANGE, True),
-    ("A TTL handle that you attach keys to.", LIGHT_GRAY, False),
-    ("Lease expires → keys deleted automatically.", LIGHT_GRAY, False),
-    ("", WHITE, False),
-    ("The lifecycle:", ORANGE, True),
-    ("1.  Grant a lease with a TTL", LIGHT_GRAY, False),
-    ("2.  Attach keys to it (put --lease=...)", LIGHT_GRAY, False),
-    ("3.  Renew periodically to keep it alive", LIGHT_GRAY, False),
-    ("4.  Stop renewing → keys vanish", RED, False),
-    ("", WHITE, False),
-    ("Use cases: distributed locks, leader election,", GRAY, False),
-    ("service registration, session keep-alive", GRAY, False),
-], size=17, line_spacing=1.15)
-add_code_block(s, em(7.0), em(1.6), em(5.5), em(3.8),
-"""# Grant a 10-second lease
-$ etcdctl lease grant 10
-lease 694d8257013fff05 granted with TTL(10s)
-
-# Attach a key to the lease
-$ etcdctl put /service/web1 "alive" \\
-    --lease=694d8257013fff05
-
-# Renew it (or let it expire)
-$ etcdctl lease keep-alive 694d8257013fff05
-
-# After TTL expires: key is gone
-$ etcdctl get /service/web1
-# (empty)""", size=12)
-add_multiline(s, em(7.0), em(5.5), em(5.5), em(0.8), [
-    ("Key insight:", ORANGE, True),
-    ("Every renewal is an etcd write.", YELLOW, False),
-    ("It goes through Raft. It fsyncs to WAL.", GRAY, False),
-], size=14, line_spacing=1.1)
-add_notes(s, """The second coordination primitive: Leases.
-
-[Run: etcdctl lease grant 10]
-[Run: etcdctl put /service/web1 "alive" --lease=...]
-[Wait 10 seconds, then: etcdctl get /service/web1 — empty]
-
-A Lease is a TTL handle. Attach keys, renew periodically. Stop renewing — process crashes, network partition, slow disk — the keys vanish automatically.
-
-No ZooKeeper, no Redis, no custom protocol. The etcd client library wraps this into a few lines of Go.
-
-The operational insight: every renewal is an etcd write. Raft, fsync, the whole path. If your disk is slow, renewals are slow. Keep that in mind — we'll see the consequences next.""")
-
 # Lease: the Kubernetes synthesis
 s = std_slide("Lease in Kubernetes: leader election", section_num=0, is_k8s=True)
 add_multiline(s, em(0.8), em(1.6), em(11.5), em(3.0), [
@@ -821,7 +785,30 @@ That renewal is an etcd write — Raft, fsync, the whole path. Slow disk means s
 
 This is the thread that will run through the entire talk: etcd performance affects every layer above it. Disk latency, write amplification, compaction — they all connect here.
 
-We'll keep coming back to this. Now let's understand the architecture.""")
+We'll keep coming back to this.""")
+
+# Fill 6k — kickoff slide before diving into theory
+s = std_slide("Before we dive in: filling up the cluster", section_num=0, is_demo=True)
+add_code_block(s, em(0.8), em(1.6), em(11.5), em(4.7),
+"""# Before moving on, let's stress the cluster:
+# write the SAME key 6,000 times
+
+$ VALUE=$(head -c 256 /dev/urandom | base64)
+$ for i in $(seq 1 6000); do
+    etcdctl put /demo/key "${VALUE}-${i}"
+  done
+
+# This takes a few minutes.
+# While it runs, we'll cover the theory.
+# We'll check the result later — what
+# happens to a single key written 6,000 times?""", size=13)
+add_notes(s, """Before we dive into the theory, let's give the cluster something to chew on.
+
+We write the same key 6,000 times with a ~256-byte random value. Each write creates a new MVCC revision. The key /demo/key will only have ONE current value at the end — but all 6,000 historical revisions are retained in etcd's storage.
+
+[Run: VALUE=... then for loop]
+
+This takes a few minutes. While it runs, we go back to slides to cover the architecture. When we come back, the DB size will tell us something surprising.""")
 
 # ═══════════════════════════════════════════════════════
 #  SECTION 1 — The right mental model
