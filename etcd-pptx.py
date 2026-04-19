@@ -438,18 +438,19 @@ add_multiline(s, em(0.8), em(1.6), em(6), em(5), [
     ("written in Go  ·  open source  ·  CNCF graduated", GRAY, False),
     ("", WHITE, False),
     ("MVCC = Multi-Version Concurrency Control", WHITE, True),
-    ("  Every write creates a new revision, old ones kept", LIGHT_GRAY, False),
-    ("  → Time-travel queries (read any past revision)", LIGHT_GRAY, False),
-    ("  → Real-time watch (stream changes since revision N)", LIGHT_GRAY, False),
-    ("  → Safe concurrent access (no read locks)", LIGHT_GRAY, False),
+    ("Every write creates a new revision. Old ones kept.", LIGHT_GRAY, False),
     ("", WHITE, False),
-    ("▸ Strong consistency  (linearizable reads)", WHITE, True),
-    ("▸ Watch  (push notifications, not polling)", WHITE, True),
-    ("▸ Leases  (TTL-based locks / leader election)", WHITE, True),
-    ("▸ Transactions  (atomic compare-and-swap)", WHITE, True),
+    ("Four primitives:", ORANGE, True),
+    ("▸ Strong consistency  (linearizable reads)", LIGHT_GRAY, False),
+    ("▸ Watch  (stream changes in real time)", LIGHT_GRAY, False),
+    ("▸ Leases  (TTL-based locks / leader election)", LIGHT_GRAY, False),
+    ("▸ Transactions  (atomic compare-and-swap)", LIGHT_GRAY, False),
+    ("", WHITE, False),
+    ("MVCC enables:", ORANGE, True),
+    ("Time-travel queries · safe concurrent reads · catch-up", GRAY, False),
     ("", WHITE, False),
     ("Used by: Kubernetes, Patroni, Vitess…", GRAY, False),
-], size=16, line_spacing=1.1)
+], size=16, line_spacing=1.05)
 add_code_block(s, em(7.0), em(1.6), em(5.5), em(3),
 """# The etcd data model
 $ etcdctl put /config/db "postgres"
@@ -461,27 +462,17 @@ postgres
 
 $ etcdctl watch /config/db
 # streams every change in real time""", size=13)
-add_notes(s, """Let's start with a shared definition, because "distributed key-value store" doesn't tell you much.
+add_notes(s, """Let's start with a shared definition.
 
-The most important thing to understand upfront: etcd is an MVCC store — Multi-Version Concurrency Control. Every write increments a global revision counter and creates a new entry. Old revisions are kept until explicitly compacted. This gives you three powerful capabilities for free:
+etcd is an MVCC store — Multi-Version Concurrency Control. Every write increments a global revision counter and creates a new entry. Old revisions are kept until explicitly compacted.
 
-Time-travel queries: read the value of any key at any past revision. "What was /config/db at revision 50?" — etcd can answer that.
+MVCC gives you three things: time-travel queries ("what was this key at revision 50?"), safe concurrent reads (no read locks), and catch-up ("give me all changes since revision 100").
 
-Real-time watching: "stream all changes to /config/ since revision 100." This is how Kubernetes controllers work — they watch prefixes and catch up from their last known revision.
+This model also has an operational cost — revisions accumulate and the database grows until you compact. We'll see that later.
 
-Safe concurrent access: readers never block writers. A read transaction sees a consistent snapshot at a specific revision while writes create new revisions. No read locks needed.
+Four primitives. Strong consistency: every read returns the latest committed write, or it fails. Watch: a gRPC stream that pushes events in real time — not polling. Leases: TTL-based keys that disappear if nobody renews them. Transactions: atomic compare-and-swap in a single round trip.
 
-This MVCC model also has an operational cost — revisions accumulate and the database grows until you compact. We'll see exactly how that plays out later.
-
-Strong consistency means every read returns the latest committed write, or it fails. No eventual consistency mode.
-
-Watch is not polling — a long-lived gRPC stream that etcd pushes events onto.
-
-Leases are TTL-based keys. Attach a TTL, and the key disappears if nobody renews it before it expires. This is how distributed locks and heartbeats are implemented.
-
-Transactions give you atomic compare-and-swap: "set this key to X, but only if it currently holds value Y". One round trip, no locks.
-
-These four primitives make etcd a natural fit for: distributed configuration, service discovery, distributed locking, and leader election in any clustered system. Kubernetes is the most prominent user, but Patroni uses it for Postgres HA, Vitess for topology metadata. Even CockroachDB uses etcd's Raft library — not etcd itself, but a testament to how foundational the project's components are. The code on the right shows a completely non-Kubernetes example — a plain config key. We'll use the same model throughout.""")
+These make etcd a natural fit for configuration, service discovery, and leader election. Kubernetes is the most prominent user, but Patroni and Vitess use it too.""")
 
 # ═══════════════════════════════════════════════════════
 #  SLIDE — Lab Setup: Install tools
