@@ -72,15 +72,13 @@ def _add_run(para_p, text, color, size_pt):
     t.text = text
 
 import copy as _copy
-_tpl = Presentation('rm26-template.pptx')
-# Save slide XML from template slides we want to preserve
-_keep_first = _tpl.slides[0]  # slide 1
-_keep_pen = _tpl.slides[11]   # slide 12 (penultimate)
-_keep_last = _tpl.slides[12]  # slide 13 (last)
+_tpl = Presentation('ma26-template.pptx')
+# Save slide XML from template slides we want to preserve (last 2 only)
+_keep_pen = _tpl.slides[9]     # slide 10 (penultimate)
+_keep_last = _tpl.slides[10]   # slide 11 (last)
 
-prs = Presentation('rm26-template.pptx')
+prs = Presentation('ma26-template.pptx')
 # Store layout indices from the template copy (before deleting slides)
-_LAYOUT_FIRST = list(_tpl.slide_layouts).index(_keep_first.slide_layout)
 _LAYOUT_ENDING_PEN = list(_tpl.slide_layouts).index(_keep_pen.slide_layout)
 _LAYOUT_ENDING_LAST = list(_tpl.slide_layouts).index(_keep_last.slide_layout)
 
@@ -90,20 +88,14 @@ while len(prs.slides) > 0:
     rId = prs.slides._sldIdLst[0].get(_del_ns + 'id')
     prs.part.drop_rel(rId)
     prs.slides._sldIdLst.remove(prs.slides._sldIdLst[0])
-
-# Re-add template slide 1 as the first slide
-_s1 = prs.slides.add_slide(prs.slide_layouts[_LAYOUT_FIRST])
-for shape in _keep_first.shapes:
-    _el = _copy.deepcopy(shape._element)
-    _s1.shapes._spTree.append(_el)
 W = prs.slide_width   # 10" (from template)
 H = prs.slide_height  # 5.625" (from template)
 # Scale factor: template is 10×5.625 vs original design at 13.333×7.5
 _SCALE = W / Inches(13.333)  # 0.75
-_LAYOUT_TITLE   = 14  # TITLE_1 — CENTER_TITLE + SUBTITLE (template slide 4)
-_LAYOUT_SECTION = 8   # ONE_COLUMN_TEXT_1_1 — TITLE + SUBTITLE + BODY (template slide 8)
-_LAYOUT_CONTENT = 14  # TITLE_1 — same as template slide 4
-_LAYOUT_BLANK   = 11  # BLANK_1_1 — minimal blank (fallback)
+_LAYOUT_TITLE   = 15  # TITLE_1 — CENTER_TITLE + SUBTITLE
+_LAYOUT_SECTION = 9   # ONE_COLUMN_TEXT_1_1 — TITLE + SUBTITLE + BODY
+_LAYOUT_CONTENT = 15  # TITLE_1 — same layout for content slides
+_LAYOUT_BLANK   = 12  # BLANK_1_1 — minimal blank (fallback)
 
 # ── Helper functions ────────────────────────────────────
 def set_bg(slide, color):
@@ -354,7 +346,7 @@ Some of you are probably here because you heard about etcd when reading about so
 
 Before we start — the name. etcd is pronounced "et-see-dee". The "etc" comes from et cetera — like the /etc directory in Unix, where system configuration lives. The "d" stands for distributed. It's essentially a distributed configuration daemon. And it's the plumbing on which Kubernetes has been built — the single source of truth for your entire cluster state. Full disclosure: I keep saying it wrong myself, even knowing how it should be pronounced. You'll probably hear me say "et-cee-dee" at least once today.
 
-This talk is about the internals, the failure modes, the things that burn you in production. We'll cover Kubernetes along the way, but only in relation to how it uses etcd. The focus is on understanding how etcd works under the hood.
+This talk is about the internals, the failure modes, the things that cause real production incidents. We'll cover Kubernetes along the way, but only in relation to how it uses etcd. The focus is on understanding how etcd works under the hood.
 
 Live demos throughout. Everything runs on a three-node cluster in Docker. You can reproduce it tonight.
 
@@ -557,7 +549,7 @@ $ etcdctl endpoint status \\
     --write-out=table""", size=12)
 add_notes(s, """Three nodes, three containers, three exposed ports.
 
-Each node declares the other two via --initial-cluster. This is how Raft peers find each other at bootstrap. --initial-cluster-state=new tells each node "you are forming a fresh cluster" — as opposed to "existing", which means "join a running cluster". We'll come back to that distinction during the recovery demo.
+Each node declares the other two via --initial-cluster. This is how etcd nodes find each other at bootstrap. --initial-cluster-state=new means "form a fresh cluster". The other option is "existing", which means "join a cluster that already runs". We'll come back to that distinction in the recovery demo.
 
 No TLS for the lab. In production you'd use mutual TLS for both peer and client communication, but HTTP keeps demo commands clean and readable.
 
@@ -626,7 +618,7 @@ add_code_block(s, em(0.8), em(1.6), em(11.5), em(4.7),
 # Observe: leader, raft term, raft index, db size""", size=13)
 add_notes(s, """etcdctl endpoint status with table output gives us a complete picture in one command.
 
-Endpoint, member ID, version, database size, who is the leader — and in the full output, the Raft term and Raft index.
+Endpoint, member ID, version, database size, who is the leader — and in the full output, two numbers called term and index that we'll explain later.
 
 [Run: etcdctl endpoint status --write-out=table]
 [Run: etcdctl endpoint status --write-out=json | jq]
@@ -654,6 +646,28 @@ $ etcdctl del /app/config""", size=13)
 add_notes(s, """Put and get — familiar. But prefix queries are the key: one GET /app/ --prefix returns everything under a path. This is how Kubernetes organizes its entire state tree.
 
 [Run: etcdctl put, get, get --prefix, del]""")
+
+# Kubernetes keys — what's actually stored
+s = std_slide("Exploring /registry/", section_num=0, is_k8s=True)
+add_code_block(s, em(0.8), em(1.6), em(11.5), em(4.5),
+"""# All Kubernetes keys
+$ etcdctl get /registry/ --prefix --keys-only | head -20
+
+/registry/apiregistration.k8s.io/apiservices/v1.apps
+/registry/configmaps/default/kube-root-ca.crt
+/registry/deployments/kube-system/coredns
+/registry/namespaces/default
+/registry/pods/kube-system/etcd-control-plane
+/registry/secrets/default/default-token-xxxxx
+...
+
+# Every K8s object → a key in etcd
+# The value is a serialized protobuf""", size=13)
+add_notes(s, """Everything in Kubernetes is a key in etcd under /registry/.
+
+The path encodes the object identity: resource type, namespace, name. /registry/deployments/kube-system/coredns is the CoreDNS Deployment.
+
+No magic. No separate database. Every kubectl get reads from one of these paths. Every kubectl apply writes to one. The same put, get, and prefix queries you just ran — that's what kube-apiserver does.""")
 
 # Lease: the etcd primitive
 s = std_slide("Leases: TTL-based key expiration", section_num=0, is_demo=True)
@@ -701,31 +715,35 @@ A Lease is a TTL handle. Attach keys, renew periodically. Stop renewing — proc
 
 No ZooKeeper, no Redis, no custom protocol. The etcd client library wraps this into a few lines of Go.
 
-The operational insight: every renewal is an etcd write. Raft, fsync, the whole path. If your disk is slow, renewals are slow.""")
+The operational insight: every renewal is an etcd write that must hit the disk. If your disk is slow, renewals are slow. We'll see why that matters.""")
 
-# Kubernetes keys — what's actually stored
-s = std_slide("Exploring /registry/", section_num=0, is_k8s=True)
-add_code_block(s, em(0.8), em(1.6), em(11.5), em(4.5),
-"""# All Kubernetes keys
-$ etcdctl get /registry/ --prefix --keys-only | head -20
+# Lease: the Kubernetes synthesis
+s = std_slide("Lease in Kubernetes: leader election", section_num=0, is_k8s=True)
+add_multiline(s, em(0.8), em(1.6), em(11.5), em(3.0), [
+    ("How do Kubernetes leaders work?", WHITE, True),
+    ("kube-scheduler and controller-manager use etcd leases", LIGHT_GRAY, False),
+    ("to elect a single active leader at a time.", LIGHT_GRAY, False),
+    ("", WHITE, False),
+    ("▸ Lease = TTL-based lock", ORANGE, False),
+    ("▸ If the leader doesn't renew → lease expires → new leader", LIGHT_GRAY, False),
+    ("▸ Namespace: kube-system / Object: Lease", LIGHT_GRAY, False),
+], size=17, line_spacing=1.25)
+_lb = s.shapes.add_shape(MSO_SHAPE.RECTANGLE, em(0.8), em(4.5), em(11.5), em(1.5))
+_lb.fill.solid()
+_lb.fill.fore_color.rgb = BLUE_BOX
+_lb.line.fill.solid()
+_lb.line.fill.fore_color.rgb = ORANGE
+_lb.line.width = Pt(_spt_code(2))
+add_multiline(s, em(1.0), em(4.6), em(11.1), em(1.3), [
+    ("Slow disk → lease renewal delayed → scheduler loses leadership", ON_DARK, True),
+    ("→ spurious control plane re-election — caused by a disk, not a bug", ON_DARK, False),
+    ("etcd performance affects every layer above it.", ORANGE, True),
+], size=14, line_spacing=1.15)
+add_notes(s, """Same primitive, applied to Kubernetes. kube-scheduler and kube-controller-manager use etcd leases for leader election. The active replica renews every 2 seconds. If it can't renew within 10 seconds, it releases leadership.
 
-/registry/apiregistration.k8s.io/apiservices/v1.apps
-/registry/configmaps/default/kube-root-ca.crt
-/registry/deployments/kube-system/coredns
-/registry/namespaces/default
-/registry/pods/kube-system/etcd-control-plane
-/registry/secrets/default/default-token-xxxxx
-...
+That renewal is an etcd write that must hit the disk. Slow disk means slow renewals. Slow enough, and the scheduler loses its lease even though it's perfectly healthy.
 
-# Every K8s object → a key in etcd
-# The value is a serialized protobuf""", size=13)
-add_notes(s, """Everything in Kubernetes is a key in etcd under /registry/.
-
-The path encodes the complete object identity: resource type, namespace, name. /registry/deployments/kube-system/coredns is the CoreDNS Deployment. /registry/secrets is where Secrets land — which is why etcd encryption at rest matters.
-
-No magic. No separate database. Every kubectl get reads from one of these paths. Every kubectl apply writes to one.
-
-The same put, get, and prefix queries you just ran — that's exactly what kube-apiserver does under the hood. Now — how do Kubernetes controllers react to changes? They use Watch.""")
+This is the thread that will run through the entire talk: etcd performance affects every layer above it.""")
 
 # Watch: K8s application
 s = std_slide("Watch: the controller engine", section_num=0, is_k8s=True)
@@ -752,40 +770,9 @@ add_notes(s, """Every Kubernetes controller is an infinite loop that watches etc
 
 This is the same watch primitive you just used. The difference: Kubernetes controllers watch /registry/ prefixes, and they rely on revision history to catch up after restarts.
 
-If a controller lags behind the compaction point, etcd closes the stream with ErrCompacted. The controller must re-list and resume. We'll understand why when we cover compaction.
+If a controller falls too far behind, etcd may close the stream with ErrCompacted. The controller must then re-list all keys and resume from the current point. We'll see what "compacted" means in a later section.
 
 Watch is the first coordination primitive. The second one is leases.""")
-
-# Lease: the Kubernetes synthesis
-s = std_slide("Lease in Kubernetes: leader election", section_num=0, is_k8s=True)
-add_multiline(s, em(0.8), em(1.6), em(11.5), em(3.0), [
-    ("How do Kubernetes leaders work?", WHITE, True),
-    ("kube-scheduler and controller-manager use etcd leases", LIGHT_GRAY, False),
-    ("to elect a single active leader at a time.", LIGHT_GRAY, False),
-    ("", WHITE, False),
-    ("▸ Lease = TTL-based lock", ORANGE, False),
-    ("▸ If the leader doesn't renew → lease expires → new leader", LIGHT_GRAY, False),
-    ("▸ Namespace: kube-system / Object: Lease", LIGHT_GRAY, False),
-], size=17, line_spacing=1.25)
-# Callout: the lease-fsync connection
-_lb = s.shapes.add_shape(MSO_SHAPE.RECTANGLE, em(0.8), em(4.5), em(11.5), em(1.5))
-_lb.fill.solid()
-_lb.fill.fore_color.rgb = BLUE_BOX
-_lb.line.fill.solid()
-_lb.line.fill.fore_color.rgb = ORANGE
-_lb.line.width = Pt(_spt_code(2))
-add_multiline(s, em(1.0), em(4.6), em(11.1), em(1.3), [
-    ("Slow disk → lease renewal delayed → scheduler loses leadership", ON_DARK, True),
-    ("→ spurious control plane re-election — caused by a disk, not a bug", ON_DARK, False),
-    ("etcd performance affects every layer above it.", ORANGE, True),
-], size=14, line_spacing=1.15)
-add_notes(s, """Same primitive, applied to Kubernetes. kube-scheduler and kube-controller-manager use etcd leases for leader election. The active replica renews every 2 seconds. If it can't renew within 10 seconds, it releases leadership.
-
-That renewal is an etcd write — Raft, fsync, the whole path. Slow disk means slow renewals. Slow enough, and the scheduler loses its lease even though it's perfectly healthy.
-
-This is the thread that will run through the entire talk: etcd performance affects every layer above it. Disk latency, write amplification, compaction — they all connect here.
-
-We'll keep coming back to this.""")
 
 # Fill 6k — kickoff slide before diving into theory
 s = std_slide("Before we dive in: filling up the cluster", section_num=0, is_demo=True)
@@ -873,7 +860,7 @@ The WAL is durability: writes go here first, before anything else. BoltDB is per
 
 Together, orchestrated by Raft across multiple nodes, they give you a consistent, durable, high-throughput key-value store. The diagram on the right shows the topology: a leader with all three layers, follower nodes that mirror the log.
 
-We'll go deep on each component in the next three slides.""")
+We'll go deep on each component in the next slides.""")
 
 # Raft in 60 seconds
 s = std_slide("Raft in 60 seconds", section_num=1)
@@ -909,9 +896,58 @@ One leader at a time. The term number increments with every election. In endpoin
 
 The Raft index is the total count of committed log entries. All nodes should converge to the same index. If one node's index is significantly behind, it's catching up — either replaying from the leader's log or receiving a snapshot.
 
-All writes go through the leader. The leader appends to its WAL, replicates the entry to followers, and commits once a majority acknowledge. This is why more nodes means slower writes (more round-trips to reach quorum), and why the leader's disk latency is the cluster's throughput ceiling — every write waits for the leader's WAL fdatasync.
+All writes go through the leader. The leader appends to its WAL, replicates the entry to followers, and commits once a majority acknowledge. More nodes means slower writes — more round-trips to reach quorum. And the leader's disk speed sets the ceiling: every write waits for the leader's WAL fdatasync.
 
 The safety guarantee: no two leaders in the same term, and committed entries are never lost or overwritten. This is what enables linearizable reads and makes split-brain impossible.""")
+
+# Network partition and split-brain
+s = std_slide("Network partition and split-brain", section_num=1)
+add_multiline(s, em(0.8), em(1.6), em(5.8), em(5.2), [
+    ("Split-brain:", RED, True),
+    ("Two halves both accept writes → data diverges", LIGHT_GRAY, False),
+    ("", WHITE, False),
+    ("Why Raft prevents it:", GREEN, True),
+    ("A leader needs a majority to be elected", LIGHT_GRAY, False),
+    ("AND a majority to commit any write.", LIGHT_GRAY, False),
+    ("You can't have two majorities at once.", WHITE, True),
+    ("", WHITE, False),
+    ("3 nodes, split 2 vs 1:", ORANGE, True),
+    ("Side with 2 → quorum, elects leader, works", GREEN, False),
+    ("Side with 1 → no quorum, stalls", RED, False),
+    ("", WHITE, False),
+    ("5 nodes, split 3 vs 2:", ORANGE, True),
+    ("Side with 3 → quorum, elects leader, works", GREEN, False),
+    ("Side with 2 → can't elect, can't commit, stalls", RED, False),
+], size=15, line_spacing=1.15)
+_dbox(s, 7.40, 1.80, 1.50, 0.55, "etcd2", GREEN, ON_DARK, size=12, bold=True)
+_dbox(s, 7.40, 2.60, 1.50, 0.55, "etcd3", GREEN, ON_DARK, size=12, bold=True)
+_dbox(s, 7.40, 3.40, 1.50, 0.55, "etcd4", GREEN, ON_DARK, size=12, bold=True)
+add_text(s, em(7.20), em(4.10), em(1.90), em(0.35), "NEW LEADER", size=10, color=GREEN, bold=True, align=PP_ALIGN.CENTER)
+add_text(s, em(7.20), em(4.45), em(1.90), em(0.35), "✓ quorum 3/5", size=11, color=GREEN, align=PP_ALIGN.CENTER)
+_pl = _dline(s, 9.70, 1.50, 9.70, 4.80, RED)
+_pl.line.width = Pt(_spt_code(3))
+add_text(s, em(8.90), em(4.85), em(1.60), em(0.30), "PARTITION", size=9, color=RED, bold=True, align=PP_ALIGN.CENTER)
+_dbox(s, 10.50, 2.20, 1.50, 0.55, "etcd1", RGBColor(0x40, 0x20, 0x20), RED, size=12, bold=True)
+add_text(s, em(10.30), em(2.85), em(1.90), em(0.30), "OLD LEADER", size=9, color=RED, bold=True, align=PP_ALIGN.CENTER)
+_dbox(s, 10.50, 3.40, 1.50, 0.55, "etcd5", RGBColor(0x40, 0x20, 0x20), RED, size=12, bold=True)
+add_text(s, em(10.30), em(4.10), em(1.90), em(0.35), "✕ no quorum", size=11, color=RED, align=PP_ALIGN.CENTER)
+add_text(s, em(10.30), em(4.45), em(1.90), em(0.35), "can't elect or commit", size=10, color=GRAY, align=PP_ALIGN.CENTER)
+add_multiline(s, em(7.20), em(5.30), em(5.8), em(1.3), [
+    ("When partition heals:", ORANGE, True),
+    ("Old leader discovers higher term → steps down", LIGHT_GRAY, False),
+    ("Catches up via Raft log. Uncommitted entries discarded.", GRAY, False),
+], size=13, line_spacing=1.2)
+add_notes(s, """Now that you know how Raft works, you can see why split-brain is impossible.
+
+Split-brain: two halves of the cluster both accept writes, data diverges, and you can't merge it back. This is the biggest fear in distributed systems.
+
+But Raft prevents it. A leader needs a majority to be elected AND a majority to commit. You can't have two majorities at the same time — that's just arithmetic.
+
+With 3 nodes and a network split: one side has 2 (quorum), the other has 1. Only the side with 2 keeps working.
+
+With 5 nodes split 3 vs 2: the side with 3 has quorum. The side with 2 can't elect and can't commit.
+
+When the partition heals, the old leader discovers a higher term. It steps down and catches up. Any uncommitted entries are discarded.""")
 
 # BoltDB in 60 seconds
 s = std_slide("BoltDB in 60 seconds", section_num=1)
@@ -944,7 +980,7 @@ add_notes(s, """BoltDB is the component that causes most of the operational surp
 
 It's embedded in the etcd process — no external server, single file on disk. That file IS your database. When you take a snapshot, you're copying this file. When you restore, you're replacing this file.
 
-Reads use memory-mapped I/O. The OS maps the file into virtual address space — once a page is in the page cache, reads don't hit the storage device. This is why etcd's memory footprint should ideally cover the entire database: evicted pages become disk reads.
+Reads use memory-mapped I/O. The OS maps the file into virtual address space — once a page is in the page cache, reads don't hit the storage device. This is why etcd works best when it has enough memory to hold the whole database. If a page gets evicted from memory, etcd must read it from disk — much slower.
 
 Writes are serialized, one transaction at a time. In practice this is not a constraint: Raft already serializes writes through the leader, so BoltDB never sees concurrent writes.""")
 
@@ -977,13 +1013,13 @@ The DB file starts with two meta pages (page 0 and page 1), then a freelist page
 
 Copy-on-Write: when a write transaction modifies data, BoltDB never mutates existing pages in-place. It allocates new pages, writes the modified data there, and only updates the meta page pointer at the very end. The old pages remain intact and readable by concurrent read transactions.
 
-The commit sequence: (1) rebalance undersized nodes, (2) spill dirty nodes bottom-up to newly allocated pages + fdatasync, (3) write the meta page to the inactive slot (page 0 or page 1, whichever wasn't current) + fsync. Step 3 is the atomic commit point — everything before it is already safely on disk.
+The commit has three steps. First, rebalance small nodes. Second, write changed data to new pages and fdatasync. Third, write the meta page to the inactive slot (page 0 or 1) and fsync. That third step is the atomic commit point. Everything before it is already safely on disk.
 
-If a crash happens before the meta page write completes, the previous meta page still points to the old consistent state. The newly written pages become unreachable orphans — they're simply ignored on next open.
+If a crash happens before the meta page write completes, the previous meta page still points to the old consistent state. The newly written pages just become unreachable orphans — ignored on the next startup.
 
-Important: BoltDB does NOT fsync on every individual etcd write. It batches commits on a configurable interval (--backend-batch-interval, default ~100ms). The per-write hot path is 1 fsync: the WAL fdatasync. BoltDB's COW + meta fsync is amortized across the batch. This is what backend_commit_duration_seconds tracks.
+Important: BoltDB does NOT fsync on every individual etcd write. It batches commits on a configurable interval (--backend-batch-interval, default ~100ms). The per-write hot path is just one fsync: the WAL fdatasync. BoltDB's own fsyncs are amortized across the batch.
 
-This is why wal_fsync_duration_seconds is THE metric — it's the per-write latency bottleneck.
+This is why the WAL fsync is the per-write latency bottleneck. We'll see the exact metric for it in the operations section.
 
 Deep dive (Chinese): frankma.me/posts/database/boltdb/""")
 add_text(s, em(0.8), em(6.5), em(5.8), em(0.3),
@@ -1055,7 +1091,7 @@ add_notes(s, """The in-memory index is the layer that makes fast reads and watch
 
 It's called treeIndex in the etcd source — `server/mvcc/keyindex.go`. It uses Google's btree library. For every key, it stores a keyIndex struct: current revision, creation revision, write count, and the full revision history as a slice of generations.
 
-It lives entirely in RAM. A cluster with a million keys has a million entries in this tree in memory. Size for it. And the index is not persisted to disk — etcd reconstructs it by replaying the WAL on every startup, which is why startup time scales with database size.
+It lives entirely in RAM. A cluster with a million keys has a million entries in this tree in memory. Size for it. The index is not persisted to disk — etcd rebuilds it from the WAL on every startup. Larger databases mean longer startup times.
 
 The code block on the right shows what you can observe via `etcdctl get -w json`: create_revision, mod_revision, version — these map directly to the keyIndex struct. Note that the lease field is stored in BoltDB, not in the treeIndex.
 
@@ -1235,7 +1271,7 @@ $ etcdctl alarm disarm
 # Writes enabled again ✓""", size=13)
 add_notes(s, """Two operations. Both required. Many people run the first and think they're done.
 
-Compaction tells etcd "forget everything before this revision." The logical history is gone. But BoltDB marks those pages as free space — available for reuse — without shrinking the file. The OS still sees the same file size.
+Compaction tells etcd "forget everything before this revision." The logical history is gone. But BoltDB only marks those pages as reusable. The file on disk stays the same size.
 
 Defragmentation rewrites the BoltDB file from scratch, containing only live data. That's when disk is actually reclaimed.
 
@@ -1338,9 +1374,9 @@ While waiting, the leader sends the same entry to all followers in parallel.
 
 Once a majority have written the entry to their own WALs and acknowledged, the entry is committed.
 
-The committed entry is applied to BoltDB. But BoltDB does NOT fsync per write — it uses Copy-on-Write and batches commits on a configurable interval (--backend-batch-interval, default ~100ms). When the batch commits, BoltDB spills dirty nodes to new pages (COW), fdatasyncs them, then writes the meta page to the inactive slot and fsyncs. This is what backend_commit_duration_seconds tracks.
+The committed entry is applied to BoltDB. But BoltDB does NOT fsync per write — it batches commits on a configurable interval (--backend-batch-interval, default ~100ms). When the batch commits, BoltDB writes the changed pages, fdatasyncs, then writes the meta page to the inactive slot and fsyncs.
 
-So per individual write, the hot path is 1 fsync: the WAL fdatasync. The BoltDB fsyncs are amortized across the batch. This is why wal_fsync_duration_seconds is THE metric to watch.
+So per individual write, the hot path is 1 fsync: the WAL fdatasync. The BoltDB fsyncs are amortized across the batch. This is why the WAL fsync latency is the number to watch.
 
 If your P99 WAL fsync is 50ms, your P99 write latency is at least 50ms. If it stretches to 500ms, the leader misses its heartbeat window and followers call an election.""")
 
@@ -1383,7 +1419,7 @@ add_multiline(s, em(6.8), em(5.2), em(5.8), em(1.2), [
 ], size=14, line_spacing=1.2)
 add_notes(s, """Two benchmark tools:
 
-1. etcd-perf (docker run quay.io/openshift-scale/etcd-perf) — purpose-built to test WAL fsync latency. Runs actual fdatasync calls against the storage device. This is the honest benchmark — many marketing numbers use throughput tests that don't exercise fsync.
+1. etcd-perf (docker run quay.io/openshift-scale/etcd-perf) — purpose-built to test WAL fsync latency. It runs real fdatasync calls against the storage device. This is the realistic benchmark — many published numbers test throughput but don't test fsync at all.
 
 2. etcdctl check perf — measures end-to-end write throughput and tail latency on a live cluster.
 
@@ -1395,7 +1431,7 @@ The etcd-perf results across 240 VMs (kubedo.com) show the reality of storage ba
 - GlusterFS: ~4.9ms p99 — fails etcd thresholds
 - Lustre: ~1.7ms p99 — optimized for HPC, not small sync writes
 
-Critical: disable write cache when benchmarking. Marketing numbers with write cache on mask real fsync costs.
+Critical: disable the write cache when benchmarking. With write cache on, the numbers look good but hide the real fsync latency.
 
 The practical sweet spot is sub-1ms p99 fsync. The hard ceiling is 10ms — above that, the leader is at risk of missing heartbeats.
 
@@ -1434,7 +1470,7 @@ add_notes(s, """etcd has its own RBAC system, completely separate from Kubernete
 
 The performance impact is what matters here. Password auth uses bcrypt — intentionally slow, ~100ms per hash. With simple tokens, every TTL expiry triggers a re-auth that hits etcd. Under load, this becomes a write bottleneck. jwt tokens are stateless: sign once, validate locally. Always use jwt in production.
 
-Kubernetes does not enable etcd auth. The kube-apiserver authenticates users via its own auth stack and connects to etcd using a TLS client certificate as a privileged client. Enabling etcd auth on a Kubernetes cluster adds overhead to every request with no security improvement.
+Kubernetes does not enable etcd auth. The kube-apiserver has its own auth system for users, and it connects to etcd directly with a TLS client certificate. Enabling etcd auth on a Kubernetes cluster adds overhead to every request with no security improvement.
 
 Where etcd auth is useful: shared etcd clusters serving multiple applications, where you need to isolate which app can write to which key prefix. In that case, use jwt tokens and certificate-based auth.
 
@@ -1516,64 +1552,6 @@ Three nodes is right for most production deployments. It handles the most common
 Five nodes makes sense only if you genuinely need to survive two simultaneous failures, for example across three availability zones.
 
 Now — what happens when the network splits?""")
-
-# Network partition and split-brain
-s = std_slide("Network partition and split-brain", section_num=4)
-add_multiline(s, em(0.8), em(1.6), em(5.8), em(5.2), [
-    ("Split-brain:", RED, True),
-    ("Two halves both accept writes → data diverges", LIGHT_GRAY, False),
-    ("", WHITE, False),
-    ("Why Raft prevents it:", GREEN, True),
-    ("A leader needs a majority to be elected", LIGHT_GRAY, False),
-    ("AND a majority to commit any write.", LIGHT_GRAY, False),
-    ("You can't have two majorities at once.", WHITE, True),
-    ("", WHITE, False),
-    ("3 nodes, split 2 vs 1:", ORANGE, True),
-    ("Side with 2 → quorum, elects leader, works", GREEN, False),
-    ("Side with 1 → no quorum, stalls", RED, False),
-    ("", WHITE, False),
-    ("5 nodes, split 3 vs 2:", ORANGE, True),
-    ("Side with 3 → quorum, elects leader, works", GREEN, False),
-    ("Side with 2 → can't elect, can't commit, stalls", RED, False),
-], size=15, line_spacing=1.15)
-# Right: diagram — 5 nodes, 3-2 partition
-# Majority side (3 nodes)
-_dbox(s, 7.40, 1.80, 1.50, 0.55, "etcd2", GREEN, ON_DARK, size=12, bold=True)
-_dbox(s, 7.40, 2.60, 1.50, 0.55, "etcd3", GREEN, ON_DARK, size=12, bold=True)
-_dbox(s, 7.40, 3.40, 1.50, 0.55, "etcd4", GREEN, ON_DARK, size=12, bold=True)
-add_text(s, em(7.20), em(4.10), em(1.90), em(0.35), "NEW LEADER", size=10, color=GREEN, bold=True, align=PP_ALIGN.CENTER)
-add_text(s, em(7.20), em(4.45), em(1.90), em(0.35), "✓ quorum 3/5", size=11, color=GREEN, align=PP_ALIGN.CENTER)
-# Partition line
-_pl = _dline(s, 9.70, 1.50, 9.70, 4.80, RED)
-_pl.line.width = Pt(_spt_code(3))
-add_text(s, em(8.90), em(4.85), em(1.60), em(0.30), "PARTITION", size=9, color=RED, bold=True, align=PP_ALIGN.CENTER)
-# Minority side (2 nodes)
-_dbox(s, 10.50, 2.20, 1.50, 0.55, "etcd1", RGBColor(0x40, 0x20, 0x20), RED, size=12, bold=True)
-add_text(s, em(10.30), em(2.85), em(1.90), em(0.30), "OLD LEADER", size=9, color=RED, bold=True, align=PP_ALIGN.CENTER)
-_dbox(s, 10.50, 3.40, 1.50, 0.55, "etcd5", RGBColor(0x40, 0x20, 0x20), RED, size=12, bold=True)
-add_text(s, em(10.30), em(4.10), em(1.90), em(0.35), "✕ no quorum", size=11, color=RED, align=PP_ALIGN.CENTER)
-add_text(s, em(10.30), em(4.45), em(1.90), em(0.35), "can't elect or commit", size=10, color=GRAY, align=PP_ALIGN.CENTER)
-# Bottom: what happens when healed
-add_multiline(s, em(7.20), em(5.30), em(5.8), em(1.3), [
-    ("When partition heals:", ORANGE, True),
-    ("Old leader discovers higher term → steps down", LIGHT_GRAY, False),
-    ("Catches up via Raft log. Uncommitted entries discarded.", GRAY, False),
-], size=13, line_spacing=1.2)
-add_notes(s, """Split-brain is the worst failure mode in distributed systems. Two halves of a cluster both accept writes, data diverges, and you can't merge it back.
-
-Raft makes split-brain mathematically impossible. A leader needs a majority to be elected AND a majority to commit any write. You cannot have two disjoint majorities — that's arithmetic.
-
-With 3 nodes, a partition always creates a 2-vs-1 split. The side with 2 has quorum, elects a leader, keeps working. The isolated node stalls.
-
-With 5 nodes, a 3-vs-2 split is the interesting case. The side with 3 has quorum — it elects a new leader and keeps serving reads and writes. The side with 2 cannot elect a leader (needs 3 votes) and cannot commit writes (needs 3 acks). Even if the old leader is on the 2-node side, it can't do anything useful. Clients on that side get timeouts.
-
-The subtle part: the old leader doesn't step down instantly. Until the election timeout fires, it still thinks it's the leader. But it can't commit — writes queue up and time out. With linearizable reads (the default), reads also fail because the leader can't confirm it's still current. Serializable reads can return stale data.
-
-When the partition heals: the old leader discovers a higher Raft term from the new leader, steps down to follower, and catches up via Raft log. Any uncommitted entries are silently discarded — they were never committed, so no data was lost.
-
-This is why odd-number clusters matter: in a 4-node cluster, a 2-vs-2 split means NO side has quorum, and the entire cluster stalls. With odd numbers, one side always wins.
-
-Let's now see node failures in action on our lab cluster.""")
 
 # Demo: kill a node
 s = std_slide("Losing nodes: one, then two", section_num=4, is_demo=True)
@@ -1681,7 +1659,7 @@ The harder case: the data directory is gone. docker compose down -v, a failed di
 
 From the cluster's perspective, this is an existing member that's not responding — not a new node trying to join. The cluster keeps waiting for it. If it was a quorum member, writes hang.
 
-Important: etcdctl member list shows cluster membership configuration, not process health. A stopped or broken node still appears as "started" — that field means "this member was started at some point and has a known data directory", not "the process is running right now". To check actual health, use etcdctl endpoint health.
+Important: etcdctl member list shows the membership config, not process health. A stopped or broken node still shows as "started" — that just means it was started once and has a data directory. To check if a node is actually running, use etcdctl endpoint health.
 
 The "unstarted" status only appears after a member remove + member add cycle — meaning the cluster knows about the member but it has never been started in that registration.
 
@@ -1739,7 +1717,7 @@ Three things to know about restore. First: a new cluster ID is generated — the
 
 Your recovery point objective is directly tied to backup frequency. The cronjob on the right gives 30-minute intervals and 7 days of history.
 
-The hardest part, and the part most teams skip, is testing the restore. A backup you've never restored from is not a backup — it's a file. Automate restore verification, at minimum monthly, ideally in CI.""")
+The hardest part, and the part most teams skip, is testing the restore. If you never test the restore, you don't have a backup — you just have a file. Automate restore verification, at minimum monthly, ideally in CI.""")
 
 # Rolling upgrades
 s = std_slide("Rolling upgrades: safe procedure", section_num=5)
@@ -1774,7 +1752,7 @@ add_notes(s, """Rolling upgrades are routine, but a mistake here means the contr
 
 Two rules that aren't obvious. Never skip minor versions — on-disk format changes happen between them. Jumping from 3.4 directly to 3.6 risks a data format incompatibility that the upgrade guide explicitly warns against.
 
-Upgrade followers first, leader last. The only real downtime moment is the leader election that happens when you take down the current leader. If followers are upgraded first, you've already validated the new binary works on those nodes. etcdctl move-leader lets you choose exactly when that election happens — hand off to an already-upgraded follower, then take down the old leader. One second of disruption, at a moment you control.
+Upgrade followers first, leader last. The only real downtime moment is the leader election that happens when you take down the current leader. If followers are upgraded first, you've already validated the new binary works on those nodes. etcdctl move-leader lets you control exactly when that election happens. Transfer leadership to a follower that's already upgraded, then stop the old leader. One second of disruption, at a moment you control.
 
 One node at a time. Health check between each step. Never proceed if the cluster isn't fully healthy.
 
@@ -1879,44 +1857,6 @@ Network: high peer RTT has the same effect as slow disk from Raft's perspective 
 Golden rule: measure first (p99 WAL fsync, peer RTT), then tune. Never tune blind.""")
 
 # ═══════════════════════════════════════════════════════
-#  SLIDE — Advanced troubleshooting tips
-# ═══════════════════════════════════════════════════════
-s = std_slide("Useful commands — take this home", section_num=5)
-add_code_block(s, em(0.8), em(1.6), em(11.5), em(3.2),
-"""# Full cluster health in one shot
-$ etcdctl endpoint status --write-out=table
-# DB SIZE, IS LEADER, RAFT TERM, RAFT INDEX
-# Large index divergence → a node is lagging
-
-# Are all nodes consistent? (run after a partition)
-$ etcdctl endpoint hashkv --write-out=table
-# Differing hashes → a node has diverged
-
-# Instant disk health probe (run from anywhere)
-$ time etcdctl put /probe x   # < 10ms = healthy""", size=13)
-add_multiline(s, em(0.8), em(5.0), em(11.5), em(1.9), [
-    ("Projects:", ORANGE, True),
-    ("github.com/ahrtr/etcd-defrag  ·  safe defrag with pre-flight health checks", LIGHT_GRAY, False),
-    ("github.com/openshift/etcdhelper  ·  decode protobuf values stored by Kubernetes", LIGHT_GRAY, False),
-    ("", WHITE, False),
-    ("Docs:", ORANGE, True),
-    ("etcd.io/docs/v3.6/op-guide/maintenance  ·  etcd.io/docs/v3.6/op-guide/recovery", LIGHT_GRAY, False),
-], size=14, line_spacing=1.3)
-add_notes(s, """This is the slide to photograph — three commands you should run regularly.
-
-endpoint status: the single most informative command. DB size tells you if compaction is working. IS LEADER tells you who's leading. RAFT INDEX tells you if all nodes are in sync — a large divergence means a node is lagging and may need attention. RAFT TERM tells you how many elections have happened — a rising term in production means instability.
-
-hashkv: post-incident consistency check. After any network partition, run this to confirm all nodes agree on data. Differing hashes mean one node has diverged and needs resyncing.
-
-The time probe: zero-dependency disk health check you can run from your laptop against any live cluster right now. Under 10ms means the disk is healthy. Over 100ms means the leader is at risk.
-
-etcd-defrag adds pre-flight checks before defrag runs — cluster health, quorum, minimum free space. Much safer than calling etcdctl defrag directly in automation.
-
-etcdhelper decodes the protobuf values Kubernetes stores in etcd — useful when you need to inspect what's actually in there.""")
-
-
-
-# ═══════════════════════════════════════════════════════
 #  FINAL SLIDE — Closing claim
 # ═══════════════════════════════════════════════════════
 s = prs.slides.add_slide(prs.slide_layouts[_LAYOUT_CONTENT])
@@ -1933,7 +1873,7 @@ add_text(s, em(0.8), em(5.8), em(11), em(0.5),
          size=16, color=GRAY)
 add_notes(s, """[Pause. Let the slide sit.]
 
-Remember the 200-node cluster from the opening? Compaction wasn't configured. Disk latency wasn't monitored. The backup had never been tested. Every one of those failures, you now know how to prevent.
+Remember the myths from the opening? Compaction is not optional. Disk latency is the write latency. A backup you've never tested is not a backup. Now you know why each of those is true, and how to prevent the failures behind them.
 
 etcd is not magic. It's a well-engineered distributed system with well-understood failure modes. Now you understand them.
 

@@ -131,7 +131,8 @@ section
 
 pe 'for i in $(seq 6001 7000); do etcdctl put /demo/key "${VALUE}-${i}"; done'
 
-section
+pe 'etcdctl endpoint status --write-out=json | jq'
+wait
 
 pe "etcdctl alarm list"
 
@@ -144,12 +145,18 @@ pe 'etcdctl put /demo/key "blocked"'
 section
 
 pe 'REV=$(etcdctl endpoint status --write-out=json | jq ".[0].Status.header.revision")'
-pe 'etcdctl compact $REV'
+
+# Show the compact command, pause to explain, then execute
+p 'etcdctl compact $REV'
+wait
+run 'etcdctl compact $REV'
 
 pe 'etcdctl endpoint status --write-out=json | jq ".[] | .Status.dbSize"'
 wait
 
-pe 'etcdctl defrag'
+p 'etcdctl defrag'
+wait
+run 'etcdctl defrag'
 
 pe 'etcdctl endpoint status --write-out=json | jq ".[] | .Status.dbSize"'
 wait
@@ -161,32 +168,12 @@ pe 'etcdctl put /test "writes work again"'
 pe 'etcdctl alarm list'
 
 
-# ─── [7] Benchmark and disk health ──────────────────────────
+# ─── [7] Losing nodes: one, then two ────────────────────────
 section
 
-# Remove the 3 MB quota — etcdctl check perf needs more space
-pe 'sed -i "" "/--quota-backend-bytes/d" docker-compose.yaml'
+# Show current state before killing — note the revision
+pe 'etcdctl endpoint status --write-out=table'
 wait
-
-pe 'cat docker-compose.yaml'
-wait
-
-pe 'docker compose up -d'
-run 'sleep 3'
-
-pe 'docker run --rm --volumes-from etcd1 quay.io/openshift-scale/etcd-perf'
-wait
-
-pe 'etcdctl check perf --load="s"'
-wait
-
-pe 'time etcdctl put /probe "x"'
-
-
-# ─── [8] Losing nodes: one, then two ────────────────────────
-section
-
-pe 'etcdctl endpoint health'
 
 pe 'docker stop etcd1'
 
@@ -195,14 +182,17 @@ run 'sleep 2'
 pe 'etcdctl endpoint status --write-out=table'
 
 pe 'etcdctl put /test "still working"'
+wait
 
 pe 'docker stop etcd2'
 
 pe 'etcdctl put /test "hello"'
+wait
 
 pe 'docker start etcd1 etcd2'
 run 'sleep 2'
-pe 'etcdctl endpoint health'
+# Show status — etcd2 has recovered the missing revision
+pe 'etcdctl endpoint status --write-out=table'
 
 
 # ─── [9] When a restarted node can't reconcile ──────────────
@@ -213,18 +203,34 @@ pe 'rm -rf etcd2-data'
 pe 'docker compose up -d etcd2'
 run 'sleep 2'
 
+# Show that etcd2 crashed — it can't reconcile with empty data dir
+pe 'docker compose logs etcd2 --tail 20'
+wait
+
+pe 'docker compose ps'
+wait
+
 pe 'etcdctl member list'
+wait
 
 run 'MEMBER_ID=$(etcdctl member list | grep etcd2 | cut -d"," -f1)'
 
 pe 'etcdctl member remove $MEMBER_ID'
+wait
 
 pe 'etcdctl member add etcd2 --peer-urls=http://etcd2:2380'
+wait
 
 pe 'etcdctl member list'
 
 # etcd2 must restart with --initial-cluster-state=existing (not "new")
 pe 'sed -i "" "s/--initial-cluster-state=new/--initial-cluster-state=existing/" docker-compose.yaml'
+wait
+
+# Show how the compose file changed
+pe 'cat docker-compose.yaml'
+wait
+
 pe 'docker compose up -d etcd2'
 run 'sleep 3'
 pe 'etcdctl endpoint health'
@@ -234,11 +240,31 @@ pe 'etcdctl endpoint health'
 section
 
 pe 'etcdctl put /before-disaster "I was here"'
+wait
 
 pe 'env -u ETCDCTL_ENDPOINTS etcdctl --endpoints=http://localhost:2379 snapshot save etcd-snap.db'
+wait
 
 pe 'etcdutl snapshot status etcd-snap.db --write-out=table'
+wait
 
+# Simulate disaster: stop everything, wipe all data directories
 pe 'docker compose down -v'
+pe 'rm -rf etcd1-data etcd2-data etcd3-data'
+wait
 
-pe 'etcdutl snapshot restore etcd-snap.db --data-dir=./etcd1-restored'
+# Restore the snapshot into EACH data directory
+pe 'etcdutl snapshot restore etcd-snap.db --data-dir=./etcd1-data'
+pe 'etcdutl snapshot restore etcd-snap.db --data-dir=./etcd2-data'
+pe 'etcdutl snapshot restore etcd-snap.db --data-dir=./etcd3-data'
+wait
+
+# Restart the cluster
+pe 'docker compose up -d'
+run 'sleep 3'
+
+# Verify recovery
+pe 'etcdctl endpoint health'
+
+pe 'etcdctl get /before-disaster'
+wait
