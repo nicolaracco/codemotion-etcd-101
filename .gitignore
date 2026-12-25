@@ -10,3 +10,8 @@ wheels/
 .venv
 llab/etcd?-data
 llab/etcd-snap.db
+
+# Local files
+.DS_Store
+~$*
+.claude/settings.local.json
